@@ -349,6 +349,24 @@ export interface RepoSettings {
   actions: Action[];
   /** Added to every push (`--no-verify`, say), one argument each. */
   pushArgs: string[];
+  /** The Claude account's folder its Agent sessions run under (`~` allowed); null: the default. */
+  claudeConfigDir: string | null;
+}
+
+/** A Claude account the open Workspace's Agent sessions can run on. */
+export interface ClaudeAccount {
+  configDir: string;
+  /** Claude Code's default folder (the repo names none). */
+  default: boolean;
+  /** The open Workspace's. */
+  current: boolean;
+  /** Who is logged in there; null: nobody yet. */
+  email: string | null;
+  /** "Personal" for an individual plan, else the organization's name: what tells two logins of
+   *  one email apart. */
+  organization: string | null;
+  /** As claude.ai shows it: "Pro", "Team · Premium seat", … */
+  plan: string | null;
 }
 
 /** An Action: its commands each run in a new shell of the Worktree's Terminal panel. */
@@ -356,6 +374,13 @@ export interface Action {
   name: string;
   run: string[];
 }
+
+/** How a Claude login is going: `url` is the page to open by hand if the browser didn't open. */
+export type ClaudeLoginState =
+  | { kind: "waiting"; url: string | null }
+  | { kind: "done" }
+  | { kind: "failed"; message: string }
+  | { kind: "cancelled" };
 
 /** One change the settings page makes (repo ones are to the open repo's section). */
 export type SettingChange =
@@ -377,7 +402,8 @@ export type SettingChange =
   | { kind: "setupWindows"; commands: string[] | null }
   | { kind: "setupLinux"; commands: string[] | null }
   | { kind: "windowsShell"; shell: WindowsShell }
-  | { kind: "actions"; actions: Action[] };
+  | { kind: "actions"; actions: Action[] }
+  | { kind: "claudeConfigDir"; path: string | null };
 
 export interface MemoryUsage {
   usedBytes: number;
@@ -1059,6 +1085,8 @@ export type CoreEvent =
   | { kind: "autoSuspended"; suspended: { session: SessionInfo; reason: AutoSuspendReason }[] }
   | { kind: "recentSessionsChanged"; worktree: string; sessions: RecentSession[] }
   | { kind: "settingsChanged"; settings: LoadedSettings }
+  /** How logging in to the Claude account in `configDir` (null: the default) is going. */
+  | { kind: "claudeLogin"; configDir: string | null; state: ClaudeLoginState }
   | { kind: "setupChanged"; worktree: string; commands: string[]; status: SetupStatus }
   | { kind: "setupOutput"; worktree: string; text: string }
   /** PR `number`'s Pending review changed (a comment added, edited or removed, a question, or Submit). */
@@ -1138,6 +1166,15 @@ export const core = {
   installedNode: () => invoke<NodeInstall[]>("installed_node"),
   /** The open repo's settings (its defaults if the file has no section for it). */
   repoSettings: () => invoke<RepoSettings>("repo_settings"),
+  /** The Claude accounts the open Workspace can run on (its own marked `current`). */
+  claudeAccounts: () => invoke<ClaudeAccount[]>("claude_accounts"),
+  /** Logs in to the open Workspace's Claude account; `claudeLogin` events say how it goes. */
+  logInClaude: () => invoke<void>("log_in_claude"),
+  /** The code the login page showed, when the browser couldn't finish the login itself. */
+  claudeLoginCode: (code: string) => invoke<void>("claude_login_code", { code }),
+  cancelClaudeLogin: () => invoke<void>("cancel_claude_login"),
+  /** Points the open repo at a new Claude account and logs in to it. */
+  newClaudeAccount: () => invoke<void>("new_claude_account"),
   /** Writes one change from the settings page to the settings file; the settings now in force. */
   changeSetting: (change: SettingChange) => invoke<LoadedSettings>("change_setting", { change }),
   /** Tells the core this window's Manual editor opened, changed or closed a file. */

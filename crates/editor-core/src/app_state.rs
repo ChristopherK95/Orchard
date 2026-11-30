@@ -121,6 +121,10 @@ pub(crate) struct SavedSession {
     /// When it last started or finished a turn (ms since the Unix epoch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_active: Option<u64>,
+    /// The Claude account folder its conversation is kept under (`CLAUDE_CONFIG_DIR`), which it
+    /// must be resumed with; `None`: Claude Code's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_config_dir: Option<PathBuf>,
 }
 
 fn started_by_default() -> bool {
@@ -227,6 +231,7 @@ mod tests {
             started: true,
             model: None,
             last_active: None,
+            claude_config_dir: None,
         }
     }
 

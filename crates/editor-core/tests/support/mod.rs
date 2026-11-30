@@ -252,7 +252,7 @@ impl FakeMemory {
 }
 
 impl editor_core::MemoryProbe for FakeMemory {
-    fn sample(&self, _adapter_pid: Option<u32>) -> editor_core::MemorySample {
+    fn sample(&self, _adapter_pids: &[u32]) -> editor_core::MemorySample {
         *self.0.lock().unwrap()
     }
 }

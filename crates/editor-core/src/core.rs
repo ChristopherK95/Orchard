@@ -18,6 +18,7 @@ use crate::auto_suspend::{
     self, AutoSuspendReason, Candidate, Clock, Limits, MemoryProbe, MemoryUsage, SystemClock,
     SystemProbe,
 };
+use crate::claude_account::{self, ClaudeAccount, Login, LoginState};
 use crate::code_rabbit::CodeRabbitFeedback;
 use crate::code_review::{
     self, CodeReview, NewReviewComment, PendingComment, Question, SinceLastReview, Verdict,
@@ -497,6 +498,8 @@ pub enum CoreError {
     UnknownRecentSession,
     #[error("couldn't save the Recent Workspaces: {0}")]
     StateNotSaved(String),
+    #[error("{0}")]
+    ClaudeLogin(String),
     #[error("the settings file has an error; fix it in the file first")]
     SettingsInvalid,
     #[error("the Agent session isn't waiting for a permission answer")]
@@ -641,6 +644,12 @@ pub enum CoreEvent {
     SettingsChanged {
         settings: LoadedSettings,
     },
+    /// How logging in to the Claude account in `config_dir` (`None`: the default) is going.
+    #[serde(rename_all = "camelCase")]
+    ClaudeLogin {
+        config_dir: Option<PathBuf>,
+        state: LoginState,
+    },
     /// The session was stopped and is gone (e.g. its Worktree was removed).
     #[serde(rename_all = "camelCase")]
     SessionClosed {
@@ -772,6 +781,8 @@ struct Inner {
     settings_watch: Mutex<Option<notify::RecommendedWatcher>>,
     /// Serialises the editor's own writes to the settings file.
     settings_write: tokio::sync::Mutex<()>,
+    /// The Claude login running, if any (one at a time).
+    claude_login: Mutex<Option<Login>>,
     /// When the adapter last crashed with sessions to restart (within `CRASH_WINDOW`).
     crashes: Mutex<Vec<std::time::Instant>>,
     /// Numbers each adapter process (`Connection::generation`).
@@ -922,6 +933,8 @@ struct Session {
     acp_id: String,
     /// The adapter connection it lives on (a new one after it's resumed on a restarted adapter).
     connection: Mutex<Option<Arc<Connection>>>,
+    /// The Claude account folder its conversation is kept under, whose adapter it's resumed on.
+    claude_config_dir: Option<PathBuf>,
     transcript: Mutex<Transcript>,
     deltas: broadcast::Sender<TranscriptDelta>,
     events: broadcast::Sender<CoreEvent>,
@@ -1086,6 +1099,7 @@ impl Core {
             settings: Mutex::new(loaded),
             settings_watch: Mutex::new(None),
             settings_write: tokio::sync::Mutex::new(()),
+            claude_login: Mutex::new(None),
             crashes: Mutex::default(),
             generations: AtomicU64::new(1),
             app_state: Mutex::new(saved_state),
@@ -1158,6 +1172,102 @@ impl Core {
     /// The Node.js installs on this machine, for the settings page.
     pub async fn installed_node(&self) -> Vec<crate::node::NodeInstall> {
         crate::node::installed().await
+    }
+
+    /// The Claude accounts to choose from for the open Workspace: the default one, every one a
+    /// repo's settings name, and the open Workspace's (`current`), each with who is logged in.
+    pub async fn claude_accounts(&self) -> Result<Vec<ClaudeAccount>, CoreError> {
+        self.workspace()?;
+        let current = self.inner.claude_config_dir().await;
+        let mut dirs: Vec<Option<PathBuf>> = vec![None];
+        let named = self
+            .settings()
+            .settings
+            .repos
+            .values()
+            .filter_map(|repo| claude_account::config_dir(repo.claude_config_dir.as_deref()))
+            .map(Some)
+            .collect::<Vec<_>>();
+        for dir in named.into_iter().chain([current.clone()]) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        Ok(tokio::task::spawn_blocking(move || {
+            dirs.iter()
+                .map(|dir| ClaudeAccount {
+                    current: *dir == current,
+                    ..claude_account::read(dir.as_deref())
+                })
+                .collect()
+        })
+        .await
+        .expect("reading the accounts doesn't panic"))
+    }
+
+    /// Logs in to the open Workspace's Claude account: Claude Code's own login opens the browser,
+    /// and `ClaudeLogin` events say how it goes. Stops a login already running.
+    pub async fn log_in_claude(&self) -> Result<(), CoreError> {
+        self.workspace()?;
+        let dir = self.inner.claude_config_dir().await;
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                CoreError::ClaudeLogin(format!("Couldn't make {}: {e}", dir.display()))
+            })?;
+        }
+        let adapter = self.inner.adapter_command(dir.as_deref()).await;
+        let events = self.inner.events.clone();
+        let for_event = dir.clone();
+        let login = Login::start(adapter, dir, move |state| {
+            let _ = events.send(CoreEvent::ClaudeLogin {
+                config_dir: for_event.clone(),
+                state,
+            });
+        })
+        .map_err(CoreError::ClaudeLogin)?;
+        let replaced = self
+            .inner
+            .claude_login
+            .lock()
+            .expect("login lock")
+            .replace(login);
+        if let Some(replaced) = replaced.filter(|l| !l.is_finished()) {
+            self.inner.login_cancelled(replaced);
+        }
+        Ok(())
+    }
+
+    /// Passes the code the login page showed to the running Claude login.
+    pub fn claude_login_code(&self, code: &str) {
+        if let Some(login) = &*self.inner.claude_login.lock().expect("login lock") {
+            login.send_code(code);
+        }
+    }
+
+    /// Stops the running Claude login.
+    pub fn cancel_claude_login(&self) {
+        let login = self.inner.claude_login.lock().expect("login lock").take();
+        if let Some(login) = login.filter(|l| !l.is_finished()) {
+            self.inner.login_cancelled(login);
+        }
+    }
+
+    /// Points the open repo at a new Claude account folder (`~/.claude-2`, say) and logs in to it.
+    pub async fn new_claude_account(&self) -> Result<(), CoreError> {
+        let taken: Vec<PathBuf> = self
+            .claude_accounts()
+            .await?
+            .into_iter()
+            .map(|a| a.config_dir)
+            .collect();
+        let dir = claude_account::new_config_dir(&taken).ok_or_else(|| {
+            CoreError::ClaudeLogin("Couldn't find the home folder for a new account".into())
+        })?;
+        self.change_setting(SettingChange::ClaudeConfigDir {
+            path: Some(dir.display().to_string()),
+        })
+        .await?;
+        self.log_in_claude().await
     }
 
     /// The open repo's settings (its defaults if the file has no section for it).
@@ -1678,16 +1788,10 @@ impl Core {
     /// What the Agents use right now against the memory limit setting, for the header's meter.
     /// `used_bytes` is the same reading the auto-suspend limit is checked against.
     pub async fn memory_usage(&self) -> MemoryUsage {
-        let adapter_pid = match self.inner.adapter.try_lock() {
-            Ok(adapter) => adapter
-                .as_ref()
-                .filter(|c| !c.is_closed())
-                .and_then(|c| c.pid()),
-            // Starting up: no Agents to count yet.
-            Err(_) => None,
-        };
+        // Starting up: no Agents to count yet.
+        let adapter_pids = self.inner.adapter_pids().unwrap_or_default();
         let probe = self.inner.memory_probe.clone();
-        let used_bytes = tokio::task::spawn_blocking(move || probe.sample(adapter_pid))
+        let used_bytes = tokio::task::spawn_blocking(move || probe.sample(&adapter_pids))
             .await
             .map_or(0, |sample| sample.agents_bytes);
         let limit_mb = self.settings().settings.agents.memory_limit_mb;
@@ -1736,16 +1840,11 @@ impl Core {
             return;
         }
         // Not while the adapter is starting (that can take a while): next time.
-        let Ok(adapter) = self.inner.adapter.try_lock() else {
+        let Some(adapter_pids) = self.inner.adapter_pids() else {
             return;
         };
-        let adapter_pid = adapter
-            .as_ref()
-            .filter(|c| !c.is_closed())
-            .and_then(|c| c.pid());
-        drop(adapter);
         let probe = self.inner.memory_probe.clone();
-        let Ok(sample) = tokio::task::spawn_blocking(move || probe.sample(adapter_pid)).await
+        let Ok(sample) = tokio::task::spawn_blocking(move || probe.sample(&adapter_pids)).await
         else {
             return;
         };
@@ -2493,8 +2592,12 @@ impl Core {
                 | (Some(MergeState::RemoteDeleted { commits }), Some(_)) => *commits,
                 _ => continue,
             };
-            let (gh, root, branch, path) =
-                (gh.clone(), root.clone(), row.branch.clone(), row.path.clone());
+            let (gh, root, branch, path) = (
+                gh.clone(),
+                root.clone(),
+                row.branch.clone(),
+                row.path.clone(),
+            );
             let head = heads.get(&row.path).cloned().unwrap_or_default();
             let limit = limit.clone();
             asking.spawn(async move {
@@ -2771,6 +2874,7 @@ impl Core {
                     started: false,
                     model: model_of(&created["configOptions"]),
                     last_active: None,
+                    claude_config_dir: connection.claude_config_dir.clone(),
                 };
                 Some(
                     self.inner
@@ -5258,7 +5362,8 @@ impl Core {
         acp_id: &str,
         title: Option<&str>,
     ) -> Result<SessionId, CoreError> {
-        match self.take_conversation(worktree, acp_id, title)? {
+        let claude_config_dir = self.inner.claude_config_dir().await;
+        match self.take_conversation(worktree, acp_id, title, claude_config_dir)? {
             Conversation::Open(id) => Ok(id),
             Conversation::Closed(saved) => self.reopen(saved).await,
         }
@@ -5273,7 +5378,8 @@ impl Core {
         acp_id: &str,
         name: &str,
     ) -> Result<SessionId, CoreError> {
-        match self.take_conversation(worktree, acp_id, Some(name))? {
+        let claude_config_dir = self.inner.claude_config_dir().await;
+        match self.take_conversation(worktree, acp_id, Some(name), claude_config_dir)? {
             Conversation::Open(id) => Ok(id),
             Conversation::Closed(saved) => {
                 let saved = SavedSession {
@@ -5294,11 +5400,13 @@ impl Core {
 
     /// The Tab with conversation `acp_id`, or else the session to reopen it as: taken from the
     /// Recent sessions, or (one that has left them, or was never there) named after `title`.
+    /// (One that isn't a Recent session was listed by the Agent of `claude_config_dir`'s account.)
     fn take_conversation(
         &self,
         worktree: &Path,
         acp_id: &str,
         title: Option<&str>,
+        claude_config_dir: Option<PathBuf>,
     ) -> Result<Conversation, CoreError> {
         let wanted = worktrees::normalize(worktree.to_owned());
         let mut state = self.inner.state.lock().expect("state lock");
@@ -5325,6 +5433,7 @@ impl Core {
                     started: true,
                     model: None,
                     last_active: None,
+                    claude_config_dir,
                 },
             },
         ))
@@ -5573,9 +5682,14 @@ impl Core {
         mime_type: Option<&str>,
         bytes: Vec<u8>,
     ) -> Result<Attachment, CoreError> {
-        let connection = match self.session(id)?.connection() {
+        let session = self.session(id)?;
+        let connection = match session.connection() {
             Some(connection) => connection,
-            None => self.adapter().await?,
+            None => {
+                self.inner
+                    .connect_as(session.claude_config_dir.clone())
+                    .await?
+            }
         };
         let dir = self.inner.config.sent_images_path.clone();
         let copy = dir.as_ref().map(|_| bytes.clone());
@@ -6427,6 +6541,7 @@ impl Inner {
             info: Mutex::new(info.clone()),
             acp_id: saved.acp_id.clone(),
             connection: Mutex::new(connection),
+            claude_config_dir: saved.claude_config_dir.clone(),
             transcript: Mutex::default(),
             deltas,
             events: self.events.clone(),
@@ -6625,15 +6740,79 @@ impl Inner {
                 .send(CoreEvent::SessionCreated { session: info });
         }
     }
-    /// The shared adapter connection, started (and initialised) on first use or after it exited.
-    async fn connect(self: &Arc<Self>) -> Result<Arc<Connection>, CoreError> {
-        let mut slot = self.adapter.lock().await;
-        if let Some(connection) = slot.as_ref().filter(|c| !c.is_closed()) {
-            return Ok(connection.clone());
+    /// The running adapters' processes: the shared one, and any for another Claude account that
+    /// sessions are still on. `None` while an adapter is starting.
+    fn adapter_pids(&self) -> Option<Vec<u32>> {
+        let slot = self.adapter.try_lock().ok()?;
+        let mut pids: Vec<u32> = slot
+            .iter()
+            .filter(|c| !c.is_closed())
+            .filter_map(|c| c.pid())
+            .collect();
+        drop(slot);
+        let state = self.state.lock().expect("state lock");
+        for session in state.sessions.values() {
+            if let Some(pid) = session
+                .connection()
+                .filter(|c| !c.is_closed())
+                .and_then(|c| c.pid())
+            {
+                pids.push(pid);
+            }
         }
-        // On the Node picked in the settings (else the login shell's), which the Agent's own
-        // commands then find first on `PATH` too.
+        pids.sort_unstable();
+        pids.dedup();
+        Some(pids)
+    }
+
+    /// The Claude account folder the open Workspace's repo settings choose (`None`: the default,
+    /// as with no Workspace open), from freshly read settings.
+    async fn claude_config_dir(&self) -> Option<PathBuf> {
+        let root = self
+            .state
+            .lock()
+            .expect("state lock")
+            .workspace
+            .clone()?
+            .root;
+        let origin = git::origin_url(&root).await;
+        // A save a moment ago may not have been reloaded yet.
+        self.reload_settings();
+        let loaded = self.settings.lock().expect("settings lock");
+        let repo = loaded.settings.repo(origin.as_deref(), &root)?;
+        claude_account::config_dir(repo.claude_config_dir.as_deref())
+    }
+
+    /// The adapter for the open Workspace's Claude account (`connect_as`).
+    async fn connect(self: &Arc<Self>) -> Result<Arc<Connection>, CoreError> {
+        let claude_config_dir = self.claude_config_dir().await;
+        self.connect_as(claude_config_dir).await
+    }
+
+    /// Stops a Claude login, saying so.
+    fn login_cancelled(&self, login: Login) {
+        let config_dir = login.config_dir.clone();
+        drop(login);
+        let _ = self.events.send(CoreEvent::ClaudeLogin {
+            config_dir,
+            state: LoginState::Cancelled,
+        });
+    }
+
+    /// How to start the adapter for the Claude account in `claude_config_dir` (`None`: the default):
+    /// on the Node picked in the settings (else the login shell's), which the Agent's own commands
+    /// then find first on `PATH` too.
+    async fn adapter_command(&self, claude_config_dir: Option<&Path>) -> AdapterCommand {
         let mut adapter = self.config.adapter.clone();
+        adapter
+            .env
+            .retain(|(key, _)| key != claude_account::CONFIG_DIR_VAR);
+        if let Some(dir) = claude_config_dir {
+            adapter.env.push((
+                claude_account::CONFIG_DIR_VAR.into(),
+                dir.to_string_lossy().into_owned(),
+            ));
+        }
         if let Some(path) = crate::node::path().await {
             adapter.env.retain(|(key, _)| key != "PATH");
             adapter
@@ -6643,6 +6822,24 @@ impl Inner {
         if let (Some(node), true) = (crate::node::chosen(), adapter.program == Path::new("node")) {
             adapter.program = node;
         }
+        adapter
+    }
+
+    /// The shared adapter connection, started (and initialised) on first use, after it exited, or
+    /// when another Claude account's is wanted (`None`: the default one). One replaced for another
+    /// account keeps running while sessions are still on it.
+    async fn connect_as(
+        self: &Arc<Self>,
+        claude_config_dir: Option<PathBuf>,
+    ) -> Result<Arc<Connection>, CoreError> {
+        let mut slot = self.adapter.lock().await;
+        if let Some(connection) = slot
+            .as_ref()
+            .filter(|c| !c.is_closed() && c.claude_config_dir == claude_config_dir)
+        {
+            return Ok(connection.clone());
+        }
+        let adapter = self.adapter_command(claude_config_dir.as_deref()).await;
         let weak = Arc::downgrade(self);
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         let connection = Arc::new(Connection::spawn(&adapter, generation, move |incoming| {
@@ -6743,7 +6940,7 @@ impl Inner {
         }
         let connection = match connection {
             Some(connection) => connection,
-            None => self.connect().await?,
+            None => self.connect_as(session.claude_config_dir.clone()).await?,
         };
         let loaded = session.control.lock().expect("control lock").loaded;
         let params = json!({ "sessionId": session.acp_id, "cwd": cwd, "mcpServers": [] });
@@ -6804,6 +7001,10 @@ impl Inner {
             .filter(|s| s.connection().is_some_and(|c| c.generation == generation))
             .cloned()
             .collect();
+        let claude_config_dir = on_it
+            .first()
+            .and_then(|s| s.connection())
+            .and_then(|c| c.claude_config_dir.clone());
         let mut idle = vec![];
         for session in on_it {
             session.update(|control| {
@@ -6838,7 +7039,7 @@ impl Inner {
         let inner = self.clone();
         tokio::spawn(async move {
             // One restart for all of them (a failing restart mustn't spawn one adapter per session).
-            let connection = match inner.connect().await {
+            let connection = match inner.connect_as(claude_config_dir).await {
                 Ok(connection) => Some(connection),
                 Err(err) => {
                     for session in &idle {
@@ -7326,6 +7527,7 @@ impl Session {
             started: self.started.load(Ordering::SeqCst),
             model: info.model.clone(),
             last_active: info.last_active,
+            claude_config_dir: self.claude_config_dir.clone(),
             files: {
                 let mut files: Vec<PathBuf> = self
                     .files

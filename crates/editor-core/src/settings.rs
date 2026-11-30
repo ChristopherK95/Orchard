@@ -146,6 +146,9 @@ pub struct RepoSettings {
     pub actions: Vec<Action>,
     /// Added to every push the editor makes (`--no-verify`, say), one argument each.
     pub push_args: Vec<String>,
+    /// The folder of the Claude account its Agent sessions run under (Claude Code's
+    /// `CLAUDE_CONFIG_DIR`, `~` allowed); none: Claude Code's default (`~/.claude`).
+    pub claude_config_dir: Option<String>,
 }
 
 /// A named set of commands run on demand in a Worktree (a dev server, say), each command typed
@@ -268,6 +271,10 @@ pub enum SettingChange {
     Actions {
         actions: Vec<Action>,
     },
+    /// `None`: Claude Code's default account folder.
+    ClaudeConfigDir {
+        path: Option<String>,
+    },
 }
 
 impl SettingChange {
@@ -280,6 +287,7 @@ impl SettingChange {
                 | Self::WindowsShell { .. }
                 | Self::Actions { .. }
                 | Self::PushArgs { .. }
+                | Self::ClaudeConfigDir { .. }
         )
     }
 
@@ -346,6 +354,7 @@ impl SettingChange {
                     .collect();
                 (repo(), "push_args", (!args.is_empty()).then(|| list(&args)))
             }
+            Self::ClaudeConfigDir { path } => (repo(), "claude_config_dir", text(path)),
             Self::Setup { commands } => (repo(), "setup", Some(list(commands))),
             Self::SetupWindows { commands } => {
                 (repo(), "setup_windows", commands.as_deref().map(list))
@@ -636,7 +645,8 @@ pub(crate) fn add_repo_section(path: &Path, key: &str, name: &str) -> std::io::R
          # setup_windows = []         # replaces `setup` on Windows\n\
          # setup_linux = []           # replaces `setup` on Linux\n\
          # windows_shell = \"git-bash\" # instead of PowerShell\n\
-         # push_args = [\"--no-verify\"] # added to every push (this one skips the pre-push hook)\n"
+         # push_args = [\"--no-verify\"] # added to every push (this one skips the pre-push hook)\n\
+         # claude_config_dir = \"~/.claude-work\" # the Claude account its Agents run under\n"
     );
     std::fs::write(path, format!("{existing}{separator}{section}"))
 }
