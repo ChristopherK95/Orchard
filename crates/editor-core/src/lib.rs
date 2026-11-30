@@ -5,6 +5,7 @@ mod acp;
 mod app_state;
 mod attachments;
 mod auto_suspend;
+mod claude_account;
 mod code_rabbit;
 mod code_review;
 mod core;
@@ -38,6 +39,7 @@ mod worktrees;
 pub use crate::acp::{AcpError, AdapterCommand, PROTOCOL_VERSION};
 pub use crate::attachments::{Attachment, SentImage};
 pub use crate::auto_suspend::{AutoSuspendReason, Clock, MemoryProbe, MemorySample, MemoryUsage};
+pub use crate::claude_account::{ClaudeAccount, LoginState};
 pub use crate::code_rabbit::{
     code_rabbit_prompt, CodeRabbitComment, CodeRabbitFeedback, CodeRabbitReply,
 };

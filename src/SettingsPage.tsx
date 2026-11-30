@@ -3,7 +3,8 @@
 // layout: toggles apply at once, fields when they lose focus or on Enter. While the file doesn't
 // parse, the controls are locked (nothing is written over it) and the error says why.
 import { createEffect, createSignal, For, type JSX, on, onCleanup, onMount, Show } from "solid-js";
-import { type Action, BUBBLE_COLORS, core, type FontFamily, type LoadedSettings, type NodeInstall, type RepoSettings, type SettingChange } from "./core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { type Action, BUBBLE_COLORS, type ClaudeAccount, type ClaudeLoginState, core, type FontFamily, type LoadedSettings, type NodeInstall, type RepoSettings, type SettingChange } from "./core";
 import { CODE_FONT_SIZES } from "./appearance";
 import { ArrowDown, ArrowUp, ChevronDown, Plus, TriangleAlert, X } from "./icons";
 
@@ -20,6 +21,8 @@ export function SettingsPage(props: {
 }) {
   const [section, setSection] = createSignal(props.section);
   const [repo, setRepo] = createSignal<RepoSettings | null>(null);
+  const [accounts, setAccounts] = createSignal<ClaudeAccount[] | null>(null);
+  const [login, setLogin] = createSignal<ClaudeLoginState | null>(null);
   const [error, setError] = createSignal("");
   /** "Different commands on Windows / Linux" is open (it starts open if the file has either). */
   const [perOs, setPerOs] = createSignal<boolean | null>(null);
@@ -36,6 +39,7 @@ export function SettingsPage(props: {
     try {
       const now = await core.repoSettings();
       setRepo(now);
+      setAccounts(await core.claudeAccounts());
       if (perOs() === null) setPerOs(now.setupWindows !== null || now.setupLinux !== null);
     } catch (err) {
       setError(String(err));
@@ -48,6 +52,28 @@ export function SettingsPage(props: {
     setError("");
     try {
       for (const c of changes) await core.changeSetting(c);
+    } catch (err) {
+      setError(String(err));
+    }
+    await loadRepo();
+  };
+
+  onMount(() => {
+    const stop = core.onEvent((event) => {
+      if (event.kind !== "claudeLogin") return;
+      setLogin(event.state);
+      if (event.state.kind === "done") void loadRepo();
+    });
+    onCleanup(() => {
+      void stop.then((unlisten) => unlisten());
+      // A login left running would show nowhere.
+      if (login()?.kind === "waiting") void core.cancelClaudeLogin();
+    });
+  });
+  const claude = async (step: () => Promise<void>) => {
+    setError("");
+    try {
+      await step();
     } catch (err) {
       setError(String(err));
     }
@@ -251,6 +277,20 @@ export function SettingsPage(props: {
                       >
                         <ActionList actions={r().actions} onCommit={(actions) => void change({ kind: "actions", actions })} />
                       </Row>
+                      <Row
+                        label="Claude account"
+                        hint="The account this repository's Agents run on: your company's here, say, and your own elsewhere. Another account gets a folder of its own (~/.claude-2, …). Open Tabs keep the account they started on."
+                      >
+                        <AccountPicker
+                          accounts={accounts()}
+                          login={login()}
+                          onPick={(path) => void change({ kind: "claudeConfigDir", path })}
+                          onNew={() => void claude(core.newClaudeAccount)}
+                          onConnect={() => void claude(core.logInClaude)}
+                          onCode={(code) => void core.claudeLoginCode(code)}
+                          onCancel={() => void core.cancelClaudeLogin()}
+                        />
+                      </Row>
                       <Row label="Push arguments" hint="Added to every push in this repository, from the Review overlay and the Git drawer. Separated by spaces, e.g. --no-verify to skip the pre-push hook.">
                         <ArgsField value={r().pushArgs} placeholder="e.g. --no-verify" onCommit={(args) => void change({ kind: "pushArgs", args })} />
                       </Row>
@@ -433,6 +473,118 @@ function ArgsField(props: { value: string[]; placeholder?: string; onCommit: (ar
     />
   );
 }
+
+/** The Claude account the repo's Agents run on, picked from the ones known (or a new one), with
+ *  Connect to log in to it: Claude Code's own login opens the browser; if it can't finish there,
+ *  the login page shows a code to paste here. */
+function AccountPicker(props: {
+  accounts: ClaudeAccount[] | null;
+  login: ClaudeLoginState | null;
+  onPick: (path: string | null) => void;
+  onNew: () => void;
+  onConnect: () => void;
+  onCode: (code: string) => void;
+  onCancel: () => void;
+}) {
+  const current = () => props.accounts?.find((a) => a.current);
+  // (Organization and plan first: one email can be logged in to several.)
+  const label = (a: ClaudeAccount) => {
+    if (!a.email) return `Not connected · ${a.default ? "~/.claude" : a.configDir}`;
+    const name = a.organization ?? a.email;
+    return a.plan ? `${name} · ${a.plan}` : name;
+  };
+  const waiting = () => (props.login?.kind === "waiting" ? props.login : null);
+  return (
+    <div class="node-picker">
+      <select
+        disabled={!props.accounts || !!waiting()}
+        onChange={(e) => {
+          const value = e.currentTarget.value;
+          if (value === NEW_ACCOUNT) {
+            e.currentTarget.value = current()?.default ? "" : (current()?.configDir ?? "");
+            props.onNew();
+          } else props.onPick(value || null);
+        }}
+      >
+        <For each={props.accounts ?? []}>
+          {(a) => (
+            <option value={a.default ? "" : a.configDir} selected={a.current}>
+              {label(a)}
+            </option>
+          )}
+        </For>
+        <option value={NEW_ACCOUNT}>Another account…</option>
+      </select>
+      <Show
+        when={waiting()}
+        fallback={
+          <Show when={current()}>
+            {(a) => (
+              <div class="account-status">
+                <Show
+                  when={a().email}
+                  fallback={
+                    <>
+                      <span class="small warn">Not connected</span>
+                      <button class="ghost" onClick={() => props.onConnect()}>
+                        Connect
+                      </button>
+                    </>
+                  }
+                >
+                  <span class="muted small path" title={a().configDir}>
+                    {a().email}
+                  </span>
+                  <button class="link" onClick={() => props.onConnect()}>
+                    Log in again
+                  </button>
+                </Show>
+              </div>
+            )}
+          </Show>
+        }
+      >
+        {(w) => (
+          <div class="account-login">
+            <div class="account-status">
+              <span class="muted small">Finish logging in in your browser…</span>
+              <button class="link" onClick={() => props.onCancel()}>
+                Cancel
+              </button>
+            </div>
+            <Show when={w().url}>
+              {(url) => (
+                <>
+                  <button class="link" onClick={() => void openUrl(url())}>
+                    Browser didn't open? Open the login page
+                  </button>
+                  <input
+                    class="mono"
+                    placeholder="Paste the code it shows, then Enter"
+                    spellcheck={false}
+                    onKeyDown={(e) => {
+                      const code = e.currentTarget.value.trim();
+                      if (e.key === "Enter" && code) {
+                        props.onCode(code);
+                        e.currentTarget.value = "";
+                      }
+                    }}
+                  />
+                </>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={props.login?.kind === "failed" && props.login}>
+        {(f) => <div class="small warn">{f().message}</div>}
+      </Show>
+    </div>
+  );
+}
+
+/** The picker's "Another account…" (account values are absolute paths, or "" for the default). */
+const NEW_ACCOUNT = "+new";
 
 /** Commands to edit, add, remove and reorder. Edits apply when a field loses focus or on Enter;
  *  the rest at once. Empty commands are dropped. */

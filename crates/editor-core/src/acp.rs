@@ -78,6 +78,8 @@ pub(crate) struct Connection {
     /// Which adapter process this is (each restart gets the next number), known before it starts
     /// so even an immediate crash can be told apart from a later one.
     pub(crate) generation: u64,
+    /// The Claude account folder it was started with (`CLAUDE_CONFIG_DIR`); `None`: the default.
+    pub(crate) claude_config_dir: Option<PathBuf>,
     /// The `agentCapabilities` the adapter announced in `initialize`.
     capabilities: Mutex<Value>,
     out: mpsc::UnboundedSender<String>,
@@ -151,8 +153,14 @@ impl Connection {
             on_incoming(Incoming::Closed);
         });
 
+        let claude_config_dir = command
+            .env
+            .iter()
+            .find(|(key, _)| key == crate::claude_account::CONFIG_DIR_VAR)
+            .map(|(_, dir)| PathBuf::from(dir));
         Ok(Self {
             generation,
+            claude_config_dir,
             capabilities: Mutex::new(Value::Null),
             out,
             pending,

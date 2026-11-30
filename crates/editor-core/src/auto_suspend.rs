@@ -37,9 +37,10 @@ pub struct MemoryUsage {
     pub limit_bytes: u64,
 }
 
-/// Reads memory use; `adapter_pid` is the shared adapter's process, if it's running.
+/// Reads memory use; `adapter_pids` are the running adapters' processes (one per Claude account
+/// in use).
 pub trait MemoryProbe: Send + Sync {
-    fn sample(&self, adapter_pid: Option<u32>) -> MemorySample;
+    fn sample(&self, adapter_pids: &[u32]) -> MemorySample;
 }
 
 pub trait Clock: Send + Sync {
@@ -69,26 +70,28 @@ impl Default for SystemProbe {
 }
 
 impl MemoryProbe for SystemProbe {
-    fn sample(&self, adapter_pid: Option<u32>) -> MemorySample {
+    fn sample(&self, adapter_pids: &[u32]) -> MemorySample {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
         // (A panic mid-read mustn't switch auto-suspend off for good.)
         let mut system = self.system.lock().unwrap_or_else(|e| e.into_inner());
         system.refresh_memory();
         let mut agents_bytes = 0;
-        if let Some(adapter) = adapter_pid.map(Pid::from_u32) {
+        if !adapter_pids.is_empty() {
             system.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
                 ProcessRefreshKind::nothing().with_memory(),
             );
-            let started = system.process(adapter).map(|p| p.start_time());
-            agents_bytes = system
-                .processes()
-                .values()
-                // A child of the adapter (not of a process that reused a dead one's id).
-                .filter(|p| p.parent() == Some(adapter) && Some(p.start_time()) >= started)
-                .map(|p| p.memory())
-                .sum();
+            for adapter in adapter_pids.iter().copied().map(Pid::from_u32) {
+                let started = system.process(adapter).map(|p| p.start_time());
+                agents_bytes += system
+                    .processes()
+                    .values()
+                    // A child of the adapter (not of a process that reused a dead one's id).
+                    .filter(|p| p.parent() == Some(adapter) && Some(p.start_time()) >= started)
+                    .map(|p| p.memory())
+                    .sum::<u64>();
+            }
         }
         MemorySample {
             agents_bytes,
@@ -233,7 +236,7 @@ mod tests {
     #[test]
     fn the_real_probe_reads_the_os_and_counts_only_the_adapters_descendants() {
         let probe = SystemProbe::default();
-        let none = probe.sample(None);
+        let none = probe.sample(&[]);
         assert!(none.total_bytes > 0 && none.available_bytes > 0);
         assert_eq!(none.agents_bytes, 0, "no adapter, no Agents");
         // A child of this process stands in for a `claude` under the adapter.
@@ -245,7 +248,7 @@ mod tests {
             })
             .spawn()
             .unwrap();
-        let with_child = probe.sample(Some(std::process::id()));
+        let with_child = probe.sample(&[std::process::id()]);
         let _ = child.kill();
         let _ = child.wait();
         assert!(with_child.agents_bytes > 0, "the child's memory is counted");

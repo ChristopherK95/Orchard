@@ -5,13 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use editor_core::{
-    check_prerequisites, AdapterCommand, Attachment, BranchList, Core, CoreConfig, CoreError,
-    CreatedWorktree, Definition, DirEntry, FileMatch, FontFamily, LoadedSettings, MissingPrerequisite,
-    NewWorktree, NodeInstall, OpenedFile, OtherConversation, PermissionMode, PoppedOutFile,
-    QueuedPrompt, RecentSession, RecentWorkspace, RemovalCheck, RemoveWorktree, RemovedWorktree,
-    RepoSettings, SaveOver, SessionId, SessionInfo, SessionUsage, SettingChange, SetupInfo,
-    SlashCommand, TerminalId, TerminalInfo, TerminalOutput, TerminalStream, Tools, TranscriptDelta,
-    TranscriptPage, WorkspaceInfo, WorktreeInfo, WorktreeMerge,
+    check_prerequisites, AdapterCommand, Attachment, BranchList, ClaudeAccount, Core, CoreConfig,
+    CoreError, CreatedWorktree, Definition, DirEntry, FileMatch, FontFamily, LoadedSettings,
+    MissingPrerequisite, NewWorktree, NodeInstall, OpenedFile, OtherConversation, PermissionMode,
+    PoppedOutFile, QueuedPrompt, RecentSession, RecentWorkspace, RemovalCheck, RemoveWorktree,
+    RemovedWorktree, RepoSettings, SaveOver, SessionId, SessionInfo, SessionUsage, SettingChange,
+    SetupInfo, SlashCommand, TerminalId, TerminalInfo, TerminalOutput, TerminalStream, Tools,
+    TranscriptDelta, TranscriptPage, WorkspaceInfo, WorktreeInfo, WorktreeMerge,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -343,6 +343,35 @@ async fn installed_node(core: State<'_, Core>) -> CommandResult<Vec<NodeInstall>
 #[tauri::command]
 async fn repo_settings(core: State<'_, Core>) -> CommandResult<RepoSettings> {
     core.repo_settings().await.map_err(|e| e.to_string())
+}
+
+/// The Claude accounts the open Workspace can run on (its own marked), for the settings page.
+#[tauri::command]
+async fn claude_accounts(core: State<'_, Core>) -> CommandResult<Vec<ClaudeAccount>> {
+    core.claude_accounts().await.map_err(|e| e.to_string())
+}
+
+/// Logs in to the open Workspace's Claude account (its progress comes as `claudeLogin` events).
+#[tauri::command]
+async fn log_in_claude(core: State<'_, Core>) -> CommandResult<()> {
+    core.log_in_claude().await.map_err(|e| e.to_string())
+}
+
+/// The code the Claude login page showed, for the running login.
+#[tauri::command]
+fn claude_login_code(core: State<'_, Core>, code: String) {
+    core.claude_login_code(&code);
+}
+
+#[tauri::command]
+fn cancel_claude_login(core: State<'_, Core>) {
+    core.cancel_claude_login();
+}
+
+/// Points the open repo at a new Claude account and logs in to it.
+#[tauri::command]
+async fn new_claude_account(core: State<'_, Core>) -> CommandResult<()> {
+    core.new_claude_account().await.map_err(|e| e.to_string())
 }
 
 /// One change from the settings page, written to the settings file.
@@ -1932,6 +1961,11 @@ fn main() {
             settings,
             open_repo_settings,
             repo_settings,
+            claude_accounts,
+            log_in_claude,
+            claude_login_code,
+            cancel_claude_login,
+            new_claude_account,
             installed_fonts,
             installed_node,
             change_setting,

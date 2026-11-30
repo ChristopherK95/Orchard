@@ -54,8 +54,12 @@
 //! found"), as Claude Code's does: it has no conversation until the first message.
 //!
 //! Every received message is appended to the file named by `FAKE_ACP_LOG`, preceded by a
-//! `{"started": <pid>}` line, so tests can assert on what the core sent. A `session/close` is
+//! `{"started": <pid>}` line (with `"claudeConfigDir"`: its `CLAUDE_CONFIG_DIR`, if set), so tests
+//! can assert on what the core sent. A `session/close` is
 //! followed by `{"closedWhileCwdExists": <bool>}`: whether the session's folder was still there.
+//!
+//! `--cli auth login` stands in for Claude Code's login: it prints the page to log in on, reads the
+//! code from stdin and logs that email in to `CLAUDE_CONFIG_DIR` (failing for the code `fail`).
 //!
 //! It also answers `--print <text>` by printing `<text>` and exiting, so tests can stand it in for
 //! `git --version` / `node --version`. With `--until <file>` after that, it waits for `<file>` to exist
@@ -197,6 +201,10 @@ struct Agent {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1..4) == Some(&["--cli".into(), "auth".into(), "login".into()]) {
+        log_in();
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--print") {
         println!("{}", args.get(2).cloned().unwrap_or_default());
         if let (Some("--until"), Some(file)) = (args.get(3).map(String::as_str), args.get(4)) {
@@ -247,7 +255,11 @@ fn main() {
         cwds: Default::default(),
         model: None,
     };
-    agent.record(&json!({ "started": std::process::id() }));
+    let mut started = json!({ "started": std::process::id() });
+    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+        started["claudeConfigDir"] = json!(dir);
+    }
+    agent.record(&started);
     agent.run();
 }
 
@@ -662,4 +674,22 @@ fn send(value: Value) {
     let mut out = std::io::stdout().lock();
     writeln!(out, "{value}").expect("write stdout");
     out.flush().expect("flush stdout");
+}
+
+/// `--cli auth login`: the login page, then the code pasted from it, which is taken as the email.
+fn log_in() {
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit: https://claude.example/oauth/authorize?code=true");
+    print!("Paste code here if prompted > ");
+    let _ = std::io::stdout().flush();
+    let mut code = String::new();
+    let _ = std::io::stdin().read_line(&mut code);
+    let code = code.trim();
+    if code == "fail" {
+        eprintln!("Login failed: invalid code");
+        std::process::exit(1);
+    }
+    let dir = std::env::var("CLAUDE_CONFIG_DIR").expect("a test account folder");
+    let account = json!({ "oauthAccount": { "emailAddress": code } });
+    std::fs::write(Path::new(&dir).join(".claude.json"), account.to_string()).expect("log in");
 }

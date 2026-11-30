@@ -52,6 +52,10 @@ _Avoid_: Step, action
 The per-repo list of commands run in a newly created Worktree before its first Agent session starts.
 _Avoid_: Bootstrap, init script
 
+**Claude account**:
+The Claude login a Workspace's Agent sessions run on, chosen per repo by its folder (Claude Code's `CLAUDE_CONFIG_DIR`; the default is `~/.claude`), so a work repo can use the company's account beside personal repos on the user's own. Picked on the repo's settings, where Connect logs in to it (Claude Code's own login, in the browser); another account gets a folder of its own. An Agent session keeps the account it started on, as its conversation is kept there.
+_Avoid_: Profile, login (that's the act of logging in)
+
 **Recent sessions**:
 The closed Agent sessions of a Worktree whose conversations can still be reopened. Closing a Tab moves its session here; it doesn't delete it.
 

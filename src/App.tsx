@@ -1014,9 +1014,10 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
         event.kind === "usageChanged" ||
         event.kind === "queuedPromptChanged" ||
         event.kind === "gitStatusChanged" ||
-        event.kind === "pendingReviewChanged"
+        event.kind === "pendingReviewChanged" ||
+        event.kind === "claudeLogin"
       ) {
-        return; // (the Manual editors', permission cards', Edit note chips', Git drawer's, composer's and Code review's business)
+        return; // (the Manual editors', permission cards', Edit note chips', Git drawer's, composer's, Code review's and settings page's business)
       } else if (!sessions[event.sessionId]) return;
       else if (event.kind === "sessionStateChanged") onStateChanged(event.sessionId, event.state);
       else if (event.kind === "permissionModeChanged") setSessions(event.sessionId, "permissionMode", event.mode);
