@@ -4576,7 +4576,7 @@ impl Core {
             .await
     }
 
-    /// Claude's review comments on PR `number` nobody has replied to yet.
+    /// Claude's review comments on PR `number` that still ask for something.
     pub async fn claude_comments(
         &self,
         worktree: &Path,

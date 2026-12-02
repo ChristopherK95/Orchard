@@ -1214,7 +1214,7 @@ button.review-badge:hover:not(:disabled) { background: color-mix(in srgb, var(--
 .code-rabbit-severity { flex: none; height: 19px; display: inline-flex; align-items: center; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; --sev: var(--fg-2); color: var(--sev); background: color-mix(in srgb, var(--sev) 14%, transparent); }
 .code-rabbit-severity.sev-critical { --sev: var(--danger); }
 .code-rabbit-severity.sev-major { --sev: color-mix(in srgb, var(--danger) 50%, var(--warn)); }
-.code-rabbit-severity.sev-minor { --sev: var(--warn); }
+.code-rabbit-severity.sev-minor, .code-rabbit-severity.sev-should-fix { --sev: var(--warn); }
 .code-rabbit-severity.sev-info { --sev: var(--info); }
 .code-rabbit-open { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: flex-start; justify-content: flex-start; gap: 6px; padding: 0; background: transparent; border: 0; color: var(--fg-1); font-size: 13.5px; font-weight: 500; line-height: 1.4; text-align: left; white-space: normal; }
 .code-rabbit-open:hover:not(:disabled) { background: transparent; }

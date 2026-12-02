@@ -19,6 +19,24 @@ pub(crate) fn is_claude(login: &str) -> bool {
     matches!(login, "claude" | "claude[bot]")
 }
 
+/// The marker Claude's review workflow (run by GitHub Actions, so posting as `github-actions`)
+/// ends each of its findings' comments with: `<!-- claude-finding id=F1 -->`.
+const FINDING_MARKER: &str = "<!-- claude-finding id=";
+
+/// The finding id (`F1`) of a comment Claude's review workflow posted, else `None`: GitHub
+/// Actions posts other comments too, so its login alone doesn't say it's Claude.
+fn finding_id(login: &str, body: &str) -> Option<String> {
+    if !matches!(login, "github-actions" | "github-actions[bot]") {
+        return None;
+    }
+    let rest = &body[body.find(FINDING_MARKER)? + FINDING_MARKER.len()..];
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
 /// Who reviewed a PR with comments on its code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reviewer {
@@ -35,16 +53,24 @@ impl Reviewer {
     }
 
     /// Whether `thread` is one of this reviewer's that still asks for something. CodeRabbit's
-    /// count until resolved; Claude's only while nobody has replied, as it isn't told to resolve
-    /// its threads, so a reply is how they're answered.
+    /// count until resolved. So do the findings of Claude's review workflow, as resolving a
+    /// thread is one way it's told to drop a finding (a reply only steers its fix). The Claude
+    /// app's count only while nobody has replied, as it isn't told to resolve its threads, so a
+    /// reply is how they're answered.
     fn asks_on<C: Author>(self, is_resolved: bool, comments: &[C]) -> bool {
         if is_resolved {
             return false;
         }
-        let first = comments.first().and_then(|c| c.login());
+        let Some(first) = comments.first() else {
+            return false;
+        };
+        let login = first.login().unwrap_or_default();
         match self {
-            Reviewer::CodeRabbit => first.is_some_and(is_code_rabbit),
-            Reviewer::Claude => first.is_some_and(is_claude) && comments.len() == 1,
+            Reviewer::CodeRabbit => is_code_rabbit(login),
+            Reviewer::Claude => {
+                (is_claude(login) && comments.len() == 1)
+                    || finding_id(login, first.body()).is_some()
+            }
         }
     }
 }
@@ -56,7 +82,7 @@ pub(crate) const COUNT_QUERY: &str = "query($q: String!) {
     nodes {
       ... on PullRequest {
         number
-        reviewThreads(first: 100) { nodes { isResolved comments(first: 2) { nodes { author { login } } } } }
+        reviewThreads(first: 100) { nodes { isResolved comments(first: 2) { nodes { author { login } body } } } }
       }
     }
   }
@@ -112,6 +138,7 @@ pub(crate) fn open_counts(stdout: &str, reviewer: Reviewer) -> Result<HashMap<u6
 
 trait Author {
     fn login(&self) -> Option<&str>;
+    fn body(&self) -> &str;
 }
 
 /// CodeRabbit's open review comments on one PR.
@@ -137,8 +164,10 @@ pub struct CodeRabbitComment {
     /// The code it was made on has changed since.
     pub outdated: bool,
     /// How much it matters, as CodeRabbit heads the comment: `Critical`, `Major`, `Minor`, `Trivial`
-    /// or `Info`.
+    /// or `Info` (or as Claude's review workflow does: `Should fix`, `Nit`, …).
     pub severity: Option<String>,
+    /// Its id among the findings of Claude's review workflow (`F1`): what `@claude dismiss` takes.
+    pub finding: Option<String>,
     /// The rest of that heading: its kind, its area, … ("Functional Correctness", "Quick win").
     pub tags: Vec<String>,
     /// What it's about in a line: its bold title, else its first line.
@@ -191,17 +220,25 @@ impl Author for ThreadComment {
     fn login(&self) -> Option<&str> {
         self.author.as_ref()?.login.as_deref()
     }
+    fn body(&self) -> &str {
+        &self.body
+    }
 }
 
 impl Author for Comment {
     fn login(&self) -> Option<&str> {
         self.author.as_ref()?.login.as_deref()
     }
+    fn body(&self) -> &str {
+        &self.body
+    }
 }
 
 #[derive(Deserialize)]
 struct Comment {
     author: Option<Login>,
+    #[serde(default)]
+    body: String,
 }
 
 /// Reads `THREAD_QUERY`'s answer for PR `number`: `reviewer`'s threads that still ask for
@@ -254,13 +291,18 @@ pub(crate) fn open_comments(
         .filter_map(|t| {
             let mut said = t.comments.nodes.into_iter();
             let first = said.next()?;
-            let read = read_comment(&first.body);
+            let finding = finding_id(first.login().unwrap_or_default(), &first.body);
+            let read = finding
+                .as_ref()
+                .and_then(|_| read_finding(&first.body))
+                .unwrap_or_else(|| read_comment(&first.body));
             Some(CodeRabbitComment {
                 id: first.database_id,
                 path: t.path,
                 line: t.line.or(t.original_line),
                 outdated: t.is_outdated,
                 severity: read.severity,
+                finding,
                 tags: read.tags,
                 headline: read.headline,
                 body: read.body,
@@ -382,6 +424,22 @@ fn read_comment(raw: &str) -> ReadComment {
             .to_string(),
         agent_prompt,
     }
+}
+
+/// Reads a finding of Claude's review workflow, headed `**Should fix** · F1: <title>`; `None` when
+/// it isn't headed so.
+fn read_finding(raw: &str) -> Option<ReadComment> {
+    let text = without_html(&without_hidden(raw));
+    let (heading, body) = text.split_once('\n').unwrap_or((&text, ""));
+    let (severity, rest) = heading.trim().strip_prefix("**")?.split_once("** · ")?;
+    let (_, title) = rest.split_once(": ")?;
+    Some(ReadComment {
+        severity: Some(severity.trim().to_string()),
+        tags: vec![],
+        headline: title.trim().chars().take(200).collect(),
+        body: body.trim().to_string(),
+        agent_prompt: None,
+    })
 }
 
 /// A comment of CodeRabbit's as Markdown to show on the code it's about: without its hidden HTML
@@ -598,6 +656,9 @@ pub fn code_rabbit_prompt(feedback: &CodeRabbitFeedback, chosen: &[u64]) -> Stri
             text.push_str(&comment.body);
             text.push('\n');
         }
+        if let Some(id) = &comment.finding {
+            text.push_str(&format!("Finding {id}\n\n"));
+        }
         if let Some(prompt) = &comment.agent_prompt {
             text.push_str(&format!(
                 "\n{}'s prompt for AI agents:\n\n",
@@ -612,6 +673,19 @@ pub fn code_rabbit_prompt(feedback: &CodeRabbitFeedback, chosen: &[u64]) -> Stri
                 reply.body.trim()
             ));
         }
+    }
+    let findings = feedback
+        .comments
+        .iter()
+        .any(|c| chosen.contains(&c.id) && c.finding.is_some());
+    if findings {
+        // Its threads stay open until resolved or dismissed: a reply alone only steers it.
+        text.push_str(&format!(
+            "\nThe comments with a finding id come from Claude's review workflow, which raises \
+             them again in later reviews until they're dismissed. Once done, if you left any of \
+             them unchanged, dismiss those in one PR comment: \
+             `gh pr comment {number} --body '@claude dismiss <finding ids, e.g. F1 F3>'`.\n"
+        ));
     }
     text
 }
@@ -637,6 +711,64 @@ mod tests {
             open_counts(out, Reviewer::CodeRabbit).unwrap(),
             HashMap::from([(4, 1)])
         );
+    }
+
+    #[test]
+    fn findings_of_claudes_review_workflow_count_until_resolved_even_when_replied_to() {
+        let out = r#"{"data":{"search":{"nodes":[
+            {"number":4,"reviewThreads":{"nodes":[
+                {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Should fix** · F1: Off by one\n\n<!-- claude-finding id=F1 -->"}]}},
+                {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Nit** · F2: Name\n\n<!-- claude-finding id=F2 -->"},{"author":{"login":"me"},"body":"Keep it short."}]}},
+                {"isResolved":true,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Nit** · F3: Gone\n\n<!-- claude-finding id=F3 -->"}]}},
+                {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"Lint failed here."}]}},
+                {"isResolved":false,"comments":{"nodes":[{"author":{"login":"ann"},"body":"<!-- claude-finding id=F9 -->"}]}}]}}
+        ]}}}"#;
+        assert_eq!(
+            open_counts(out, Reviewer::Claude).unwrap(),
+            HashMap::from([(4, 2)])
+        );
+    }
+
+    /// A finding as Claude's review workflow posts it (December 2026).
+    const FINDING: &str = r#"{"data":{"repository":{"pullRequest":{"title":"Preview","reviewThreads":{"nodes":[
+        {"isResolved":false,"isOutdated":false,"path":"src/area.ts","line":27,"originalLine":27,
+         "comments":{"nodes":[
+            {"databaseId":201,"url":"https://github.com/o/r/pull/3#discussion_r201","author":{"login":"github-actions"},
+             "body":"**Should fix** · F1: \"Show area\" never enlarges a small area\n\n`ScreenPreview` caps its scale at 1.\n\nEvidence: `src/preview.ts:71` (checklist §0)\n\n<!-- claude-finding id=F1 -->"},
+            {"databaseId":202,"url":"u","author":{"login":"me"},"body":"Only when areaOnly."}]}}
+    ]}}}}}"#;
+
+    #[test]
+    fn a_finding_of_claudes_review_workflow_is_read_with_its_severity_and_id() {
+        let feedback = open_comments(3, FINDING, Reviewer::Claude).unwrap();
+        let [finding] = &feedback.comments[..] else {
+            panic!("{:?}", feedback.comments)
+        };
+        assert_eq!(finding.id, 201);
+        assert_eq!(finding.severity.as_deref(), Some("Should fix"));
+        assert_eq!(finding.finding.as_deref(), Some("F1"));
+        assert!(finding.tags.is_empty());
+        assert_eq!(
+            finding.headline,
+            "\"Show area\" never enlarges a small area"
+        );
+        assert_eq!(
+            finding.body,
+            "`ScreenPreview` caps its scale at 1.\n\nEvidence: `src/preview.ts:71` (checklist §0)"
+        );
+        assert_eq!(finding.replies.len(), 1);
+
+        let prompt = code_rabbit_prompt(&feedback, &[201]);
+        assert!(prompt.contains("Finding F1"), "{prompt}");
+        assert!(
+            prompt.contains("gh pr comment 3 --body '@claude dismiss"),
+            "{prompt}"
+        );
+        assert!(!code_rabbit_prompt(
+            &open_comments(12, THREADS, Reviewer::CodeRabbit).unwrap(),
+            &[101]
+        )
+        .contains("@claude dismiss"));
     }
 
     #[test]

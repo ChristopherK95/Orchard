@@ -637,7 +637,8 @@ export interface MyPullRequest {
   conflicts: boolean;
   /** How many review threads CodeRabbit started on it aren't resolved: the changes it still asks for. */
   codeRabbitComments: number;
-  /** How many review threads Claude started on it nobody has replied to yet. */
+  /** How many review threads Claude started on it still ask for something: its review workflow's
+   * findings not resolved, the Claude app's comments nobody has replied to. */
   claudeComments: number;
   updatedAt: string;
   mergedAt: string | null;
@@ -683,8 +684,11 @@ export interface CodeRabbitComment {
   line: number | null;
   /** The code it was made on has changed since. */
   outdated: boolean;
-  /** How much it matters: "Critical", "Major", "Minor", "Trivial" or "Info". */
+  /** How much it matters: "Critical", "Major", "Minor", "Trivial" or "Info" (Claude's review
+   * workflow: "Should fix", "Nit", …). */
   severity: string | null;
+  /** Its id among the findings of Claude's review workflow ("F1"). */
+  finding: string | null;
   /** The rest of CodeRabbit's labels for it ("Functional Correctness", "Quick win"). */
   tags: string[];
   /** What it's about in a line. */
@@ -1307,7 +1311,7 @@ export const core = {
   reviewFeedbackPrompt: (worktree: string, number: number) => invoke<string>("review_feedback_prompt", { worktree, number }),
   /** CodeRabbit's open review comments on PR `number`. */
   codeRabbitComments: (worktree: string, number: number) => invoke<CodeRabbitFeedback>("code_rabbit_comments", { worktree, number }),
-  /** Claude's review comments on PR `number` nobody has replied to yet. */
+  /** Claude's review comments on PR `number` that still ask for something. */
   claudeComments: (worktree: string, number: number) => invoke<CodeRabbitFeedback>("claude_comments", { worktree, number }),
   /** The prompt that starts an Agent session on the CodeRabbit comments chosen (by id). */
   codeRabbitPrompt: (feedback: CodeRabbitFeedback, chosen: number[]) => invoke<string>("code_rabbit_prompt", { feedback, chosen }),

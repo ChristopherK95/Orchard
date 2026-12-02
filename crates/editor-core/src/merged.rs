@@ -284,7 +284,9 @@ fn latest_closed(json: &str, head: &str) -> Option<u64> {
     let latest = list.iter().max_by_key(|pr| pr["number"].as_u64())?;
     let closed = latest["state"].as_str() == Some("CLOSED");
     let same_head = latest["headRefOid"].as_str() == Some(head);
-    (closed && same_head).then(|| latest["number"].as_u64()).flatten()
+    (closed && same_head)
+        .then(|| latest["number"].as_u64())
+        .flatten()
 }
 
 #[cfg(test)]

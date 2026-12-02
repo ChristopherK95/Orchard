@@ -47,7 +47,7 @@ export function CodeRabbitComments(props: {
           <div>
             <span class="code-rabbit-eyebrow">
               <Bot />
-              {props.reviewer} {props.reviewer === "Claude" ? "has comments without a reply" : "asks for changes"}
+              {props.reviewer} asks for changes
             </span>
             <b>
               {props.pr.title} <span class="pr-number">#{props.pr.number}</span>
@@ -137,7 +137,7 @@ function Item(props: { comment: CodeRabbitComment; chosen: boolean; onChoose: ()
           <Show when={open()} fallback={<ChevronRight />}>
             <ChevronDown />
           </Show>
-          <Show when={c().severity}>{(s) => <span class={`code-rabbit-severity sev-${s().toLowerCase()}`}>{s()}</span>}</Show>
+          <Show when={c().severity}>{(s) => <span class={`code-rabbit-severity sev-${s().toLowerCase().replace(/\s+/g, "-")}`}>{s()}</span>}</Show>
           <span class="code-rabbit-headline">{c().headline}</span>
         </button>
         <button class="ghost icon" onClick={() => void openUrl(c().url).catch((err) => props.onError(String(err)))} title="Open on GitHub" aria-label="Open on GitHub">
@@ -157,6 +157,7 @@ function Item(props: { comment: CodeRabbitComment; chosen: boolean; onChoose: ()
         <Show when={c().outdated}>
           <span class="pr-outdated">Outdated</span>
         </Show>
+        <Show when={c().finding}>{(id) => <span class="code-rabbit-tag">{id()}</span>}</Show>
         <For each={c().tags}>{(t) => <span class="code-rabbit-tag">{t}</span>}</For>
         <Show when={c().replies.length}>
           <span class="code-rabbit-replies">
