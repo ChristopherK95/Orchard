@@ -259,7 +259,8 @@ pub struct MyPullRequest {
     pub conflicts: bool,
     /// How many review threads CodeRabbit started on it aren't resolved: the changes it still asks for.
     pub code_rabbit_comments: u32,
-    /// How many review threads Claude started on it nobody has replied to yet.
+    /// How many review threads Claude started on it still ask for something: its review
+    /// workflow's findings not resolved, the Claude app's comments nobody has replied to.
     pub claude_comments: u32,
     pub updated_at: String,
     pub merged_at: Option<String>,

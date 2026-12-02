@@ -2493,8 +2493,12 @@ impl Core {
                 | (Some(MergeState::RemoteDeleted { commits }), Some(_)) => *commits,
                 _ => continue,
             };
-            let (gh, root, branch, path) =
-                (gh.clone(), root.clone(), row.branch.clone(), row.path.clone());
+            let (gh, root, branch, path) = (
+                gh.clone(),
+                root.clone(),
+                row.branch.clone(),
+                row.path.clone(),
+            );
             let head = heads.get(&row.path).cloned().unwrap_or_default();
             let limit = limit.clone();
             asking.spawn(async move {
@@ -4472,7 +4476,7 @@ impl Core {
             .await
     }
 
-    /// Claude's review comments on PR `number` nobody has replied to yet.
+    /// Claude's review comments on PR `number` that still ask for something.
     pub async fn claude_comments(
         &self,
         worktree: &Path,

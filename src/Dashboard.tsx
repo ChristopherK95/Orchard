@@ -110,7 +110,7 @@ export function Dashboard(props: {
   onStartSession: (pr: MyPullRequest, prompt?: Promise<string>) => void;
   /** CodeRabbit's open review comments on the PR. */
   codeRabbitComments: (pr: MyPullRequest) => Promise<CodeRabbitFeedback>;
-  /** Claude's review comments on the PR nobody has replied to. */
+  /** Claude's review comments on the PR that still ask for something. */
   claudeComments: (pr: MyPullRequest) => Promise<CodeRabbitFeedback>;
   /** Where the PR conflicts with the branch it goes into. */
   mergeConflicts: (pr: MyPullRequest) => Promise<MergeConflicts>;
@@ -395,7 +395,7 @@ function PrRow(props: { pr: MyPullRequest; worktree?: WorktreeTab; start?: PrSta
               </button>
             </Show>
             <Show when={p().claudeComments}>
-              <button onClick={() => props.onClaude()} disabled={starting()} title="Claude's review comments nobody has replied to, to start an Agent session on">
+              <button onClick={() => props.onClaude()} disabled={starting()} title="Claude's open review comments, to start an Agent session on">
                 <Bot />
                 Claude comments ({p().claudeComments})
               </button>
@@ -441,8 +441,8 @@ function PrRow(props: { pr: MyPullRequest; worktree?: WorktreeTab; start?: PrSta
         </span>
       </Show>
       <Show when={p().claudeComments}>
-        <span class="dashboard-tag" title={`Claude's review has ${p().claudeComments === 1 ? "1 comment" : `${p().claudeComments} comments`} without a reply`}>
-          Claude: unanswered comments
+        <span class="dashboard-tag" title={`Claude's review has ${p().claudeComments === 1 ? "1 comment" : `${p().claudeComments} comments`} still open`}>
+          Claude: open comments
         </span>
       </Show>
       <Show when={p().conflicts}>

@@ -314,7 +314,10 @@ async fn each_of_the_prs_commits_can_be_shown_on_its_own() {
         .collect();
     assert_eq!(commits, [(a.as_str(), "A"), (head.as_str(), "B")]);
     // Only the second came after the last review.
-    assert_eq!(review.since_last_review.unwrap().commits, std::slice::from_ref(&head));
+    assert_eq!(
+        review.since_last_review.unwrap().commits,
+        std::slice::from_ref(&head)
+    );
 
     let first = core.code_review_commit(7, &a).await.unwrap();
     let paths: Vec<(&str, u32)> = first

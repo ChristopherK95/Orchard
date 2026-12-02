@@ -471,8 +471,7 @@ async fn details_carry_what_a_code_review_needs() {
     let ids: Vec<Option<u64>> = details.reviews.iter().map(|r| r.id).collect();
     assert_eq!(ids, [Some(101), Some(102), None]);
     assert_eq!(
-        range.comments[1].review_id,
-        details.reviews[0].id,
+        range.comments[1].review_id, details.reviews[0].id,
         "a reply knows the review it was made in"
     );
     assert_eq!(range.comments[0].review_id, None);
