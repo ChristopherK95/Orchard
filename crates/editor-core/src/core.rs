@@ -389,6 +389,13 @@ const STATUS_SETTLE: Duration = Duration::from_millis(200);
 const FOCUS_FETCH_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The window getting focus re-lists every Worktree at most this often.
 const FOCUS_RELIST_EVERY: Duration = Duration::from_secs(30);
+/// What GitHub said of a branch's PR closed without merging, by branch and HEAD, and when.
+type ClosedPrs = HashMap<(String, String), (std::time::Instant, Option<u64>)>;
+
+/// The Worktrees overview asks GitHub whether a branch's PR was closed (or a reviewed PR is over)
+/// at most this often: it's worked out again on every commit while it shows, and GitHub's rate
+/// limit is shared with everything using `gh` as the user.
+const PR_STATE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// A disk check that raced the editor's own save (or an open) is done again after this.
 const RECHECK_AFTER: Duration = Duration::from_millis(150);
 /// Diffs longer than this are cut short in the Manual editor's diff view.
@@ -819,6 +826,10 @@ struct Inner {
     /// Each Worktree's merged state as the Worktrees overview last worked it out, and what it was
     /// worked out from: it only changes when one of those does.
     merged: Mutex<HashMap<PathBuf, (MergeKey, MergeState)>>,
+    /// What GitHub last said (and when, by `clock`) about each branch's PR closed without merging,
+    /// by branch and the HEAD it was asked at; and whether each Review Worktree's PR is over.
+    closed_prs: Mutex<ClosedPrs>,
+    reviews_over: Mutex<HashMap<u64, (std::time::Instant, bool)>>,
     /// One push, fetch or pull at a time: every Worktree shares the repo's remote refs, and two
     /// fetches would fight over them.
     remote_op: tokio::sync::Mutex<()>,
@@ -1117,6 +1128,8 @@ impl Core {
             last_fetch: Mutex::default(),
             last_focus_relist: Mutex::default(),
             merged: Mutex::default(),
+            closed_prs: Mutex::default(),
+            reviews_over: Mutex::default(),
             remote_op: tokio::sync::Mutex::new(()),
             review_session_op: tokio::sync::Mutex::new(()),
             documents: Mutex::default(),
@@ -2517,8 +2530,29 @@ impl Core {
                     .code_reviews
                     .get(&number)
                     .is_some_and(|saved| saved.submitted);
-                let gh = crate::pull_request::gh_program(self.inner.config.gh.as_ref());
-                let done = submitted || code_review::pull_request_over(&gh, &root, number).await;
+                let now = self.inner.clock.now();
+                let known = self
+                    .inner
+                    .reviews_over
+                    .lock()
+                    .expect("reviews over lock")
+                    .get(&number)
+                    .filter(|(at, over)| *over || now.duration_since(*at) < PR_STATE_EVERY)
+                    .map(|(_, over)| *over);
+                let done = match (submitted, known) {
+                    (true, _) => true,
+                    (false, Some(over)) => over,
+                    (false, None) => {
+                        let gh = crate::pull_request::gh_program(self.inner.config.gh.as_ref());
+                        let over = code_review::pull_request_over(&gh, &root, number).await;
+                        self.inner
+                            .reviews_over
+                            .lock()
+                            .expect("reviews over lock")
+                            .insert(number, (now, over));
+                        over
+                    }
+                };
                 row.review = Some(ReviewRow { number, done });
             } else if !info.is_main {
                 // (By commit id, resolved in the main checkout: see `resolved_base`.)
@@ -2582,32 +2616,47 @@ impl Core {
             }
             rows[i].merge = Some(state);
         }
-        // A PR closed without merging never reaches the Base, so git can't tell; GitHub can. Asked
-        // every time (not cached with the git state): closing a PR changes no ref here.
+        // A PR closed without merging never reaches the Base, so git can't tell; GitHub can.
+        // Closing a PR changes no ref here, so its answer is kept for a while rather than with the
+        // git state (a new commit on the branch is asked about straight away).
         let gh = crate::pull_request::gh_program(self.inner.config.gh.as_ref());
+        let now = self.inner.clock.now();
         let mut asking = tokio::task::JoinSet::new();
         for (i, row) in rows.iter().enumerate() {
-            let commits = match (&row.merge, &row.branch) {
-                (Some(MergeState::NotMerged { commits }), Some(_))
-                | (Some(MergeState::RemoteDeleted { commits }), Some(_)) => *commits,
+            let (commits, branch) = match (&row.merge, &row.branch) {
+                (Some(MergeState::NotMerged { commits }), Some(branch))
+                | (Some(MergeState::RemoteDeleted { commits }), Some(branch)) => {
+                    (*commits, branch.clone())
+                }
                 _ => continue,
             };
-            let (gh, root, branch, path) = (
-                gh.clone(),
-                root.clone(),
-                row.branch.clone(),
-                row.path.clone(),
-            );
+            let (gh, root, path) = (gh.clone(), root.clone(), row.path.clone());
             let head = heads.get(&row.path).cloned().unwrap_or_default();
-            let limit = limit.clone();
+            let (inner, limit) = (self.inner.clone(), limit.clone());
             asking.spawn(async move {
-                let _turn = limit.acquire().await;
                 let head = match head.is_empty() {
                     false => head,
                     true => git::resolve_commit(&path, "HEAD").await.unwrap_or_default(),
                 };
-                let number = merged::closed_pull_request(&gh, &root, &branch?, &head).await?;
-                Some((i, number, commits))
+                let key = (branch, head);
+                let known = inner
+                    .closed_prs
+                    .lock()
+                    .expect("closed PRs lock")
+                    .get(&key)
+                    .filter(|(at, _)| now.duration_since(*at) < PR_STATE_EVERY)
+                    .map(|(_, number)| *number);
+                let number = match known {
+                    Some(number) => number,
+                    None => {
+                        let _turn = limit.acquire().await;
+                        let number = merged::closed_pull_request(&gh, &root, &key.0, &key.1).await;
+                        let mut closed = inner.closed_prs.lock().expect("closed PRs lock");
+                        closed.insert(key, (now, number));
+                        number
+                    }
+                };
+                Some((i, number?, commits))
             });
         }
         while let Some(done) = asking.join_next().await {

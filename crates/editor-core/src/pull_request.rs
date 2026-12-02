@@ -304,14 +304,25 @@ fn mine_args<'a>(state: &'a str, fields: &'a str, limit: &'a str) -> [&'a str; 1
 /// The open PRs whoever `gh` is logged in as opened in the repo, most recently updated first.
 pub(crate) async fn mine(gh: &Path, worktree: &Path) -> Result<Vec<MyPullRequest>, String> {
     let open = mine_args("open", MINE_FIELDS, "100");
-    let search = format!("q={}", crate::code_rabbit::OPEN_SEARCH);
-    let query = format!("query={}", crate::code_rabbit::COUNT_QUERY);
-    let rabbit = ["api", "graphql", "-F", &search, "-f", &query];
-    let (open, rabbit) = tokio::join!(gh_text(gh, worktree, &open), gh_text(gh, worktree, &rabbit));
-    let mut prs = mine_listed(&open?)?;
+    let mut prs = mine_listed(&gh_text(gh, worktree, &open).await?)?;
+    if prs.is_empty() {
+        return Ok(prs);
+    }
     // CodeRabbit's comments are extra: the PRs are shown without them when they can't be read.
-    use crate::code_rabbit::{open_counts, Reviewer};
-    let rabbit = rabbit.ok();
+    use crate::code_rabbit::{count_query, open_counts, Reviewer};
+    let numbers: Vec<u64> = prs.iter().map(|pr| pr.number).collect();
+    let query = format!("query={}", count_query(&numbers));
+    let rabbit = [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "name={repo}",
+        "-f",
+        &query,
+    ];
+    let rabbit = gh_text(gh, worktree, &rabbit).await.ok();
     let counts_of = |reviewer| {
         rabbit
             .as_deref()

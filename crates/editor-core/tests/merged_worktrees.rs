@@ -453,3 +453,43 @@ async fn the_overview_looks_again_once_remote_branches_or_the_base_move() {
         })
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn github_is_asked_about_a_branchs_closed_pr_only_every_few_minutes() {
+    let setup = RepoWithOrigin::new();
+    let fake = FakeAgent::new(r#"{"turns":[]}"#);
+    let gh = FakeGh::new(r#"echo '[]'"#);
+    let clock = std::sync::Arc::new(FakeClock::default());
+    let core = Core::new(editor_core::CoreConfig {
+        gh: Some(gh.path()),
+        clock: Some(clock.clone()),
+        ..editor_core::CoreConfig::new(fake.command())
+    });
+    core.open_workspace(&setup.repo()).await.unwrap();
+    let path = new_worktree(&core, "agent/open").await;
+    commit_file(&path, "open.txt");
+    let asked = || {
+        gh.calls()
+            .iter()
+            .filter(|call| call.iter().any(|a| a == "agent/open"))
+            .count()
+    };
+
+    for _ in 0..2 {
+        assert_eq!(
+            state_of(&core, &path).await,
+            Some(MergeState::NotMerged { commits: 1 })
+        );
+    }
+    assert_eq!(asked(), 1, "asked again within minutes");
+
+    clock.advance(std::time::Duration::from_secs(11 * 60));
+    state_of(&core, &path).await;
+    assert_eq!(asked(), 2, "not asked again once the answer is old");
+
+    // A new commit is new work: its PR is asked about straight away.
+    commit_file(&path, "more.txt");
+    state_of(&core, &path).await;
+    assert_eq!(asked(), 3, "not asked again after a new commit");
+}

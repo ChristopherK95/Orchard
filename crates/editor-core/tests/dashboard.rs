@@ -291,9 +291,10 @@ async fn code_rabbits_open_comments_are_counted_and_read() {
 JSON
 ;;
 "pr list"*) echo '[]' ;;
-"api graphql"*"search("*) cat <<'JSON'
-{"data":{"search":{"nodes":[{"number":12,"reviewThreads":{"nodes":[
-  {"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}}]}}]}}}
+"api graphql"*"pr12: pullRequest"*) cat <<'JSON'
+{"data":{"repository":{"pr12":{"number":12,"reviewThreads":{"nodes":[
+  {"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}}]}},
+ "pr13":{"number":13,"reviewThreads":{"nodes":[]}}}}}
 JSON
 ;;
 "api graphql"*) cat <<'JSON'

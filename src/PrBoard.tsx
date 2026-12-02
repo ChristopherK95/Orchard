@@ -28,6 +28,11 @@ import { worktreeColour, type WorktreeTab } from "./Worktrees";
 
 /** How often the user's PRs are asked for again while the Workspace is open and the window focused. */
 const EVERY_MS = 5 * 60_000;
+/** The PRs and review requests read this lately aren't asked for again when the window gets focus,
+ *  the Dashboard is shown or the PR board opened (GitHub's rate limit is shared with everything
+ *  using gh as the user; the refresh buttons still ask). */
+const FRESH_MS = 3 * 60_000;
+export const stale = (at: number | null) => at === null || Date.now() - at >= FRESH_MS;
 
 const [prs, setPrs] = createSignal<MyPullRequest[]>([]);
 const [error, setError] = createSignal("");
@@ -36,13 +41,16 @@ const [loading, setLoading] = createSignal(false);
 const [refreshedAt, setRefreshedAt] = createSignal<number | null>(null);
 let from = "";
 let asked = 0;
+/** The Worktree a read is under way from, so another isn't started beside it. */
+let asking: string | null = null;
 
 /** The user's open PRs as last read, and how that went. */
 export const myPrs = { prs, error, loading, refreshedAt, refresh: () => void load() };
 
 async function load() {
-  if (!from) return;
+  if (!from || asking === from) return;
   const n = ++asked;
+  asking = from;
   setLoading(true);
   try {
     const next = await core.myPullRequests(from);
@@ -55,7 +63,10 @@ async function load() {
     setError(String(err));
     void afterGitHubFailed(load);
   } finally {
-    if (n === asked) setLoading(false);
+    if (n === asked) {
+      setLoading(false);
+      asking = null;
+    }
   }
 }
 
@@ -78,6 +89,7 @@ export function watchMyPrs(worktree: () => string) {
     clearInterval(timer);
     from = "";
     asked++;
+    asking = null;
   });
 }
 
@@ -122,8 +134,9 @@ export function PrBoard(props: {
     myPrs.refresh();
     void loadDone();
   };
-  // (Opening the board asks again: it's for seeing where things stand now.)
-  refresh();
+  // (Opening the board asks for the open PRs again unless they were just read.)
+  if (stale(refreshedAt())) myPrs.refresh();
+  void loadDone();
   const all = () => [...prs(), ...done()];
   const busy = () => loading() || doneLoading();
   const failed = () => error() || doneError();
