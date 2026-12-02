@@ -33,7 +33,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { FilesDrawer } from "./FilesDrawer";
 import { type BranchPopover, BranchSwitcher, popoverUnder } from "./BranchPicker";
 import { GitDrawer } from "./GitDrawer";
-import { myPrs, PrBoard, watchMyPrs } from "./PrBoard";
+import { myPrs, PrBoard, stale, watchMyPrs } from "./PrBoard";
 import { reviewRequests, watchAttention, watchCleanUp, watchReviewRequests, watchStatistics } from "./dashboardData";
 import { PrButton, PrOverlay } from "./PrOverlay";
 import { ReviewOverlay } from "./ReviewOverlay";
@@ -67,11 +67,6 @@ import { applyAppearance } from "./appearance";
 // overhang its box, and an <img> would clip them.
 import orchardMark from "./assets/orchard-mark-small.svg?raw";
 import { Bell, ChevronDown, ChevronRight, FileDiff, GitBranch, GitCompareArrows, GitPullRequest, History, LayoutGrid, Loader, PanelRight, Plus, Search, Settings, Sparkles, SquareTerminal, X } from "./icons";
-
-/** The PRs and review requests read this lately aren't asked for again when the window gets focus,
- *  or the Dashboard is shown. */
-const FOCUS_FRESH_MS = 60_000;
-const stale = (at: number | null) => at === null || Date.now() - at >= FOCUS_FRESH_MS;
 
 export function App() {
   const [problems, setProblems] = createSignal<MissingPrerequisite[] | null>(null);

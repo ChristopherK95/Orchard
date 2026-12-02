@@ -1044,7 +1044,12 @@ async fn a_merged_prs_review_is_done() {
         m = marker.display()
     );
     let gh = review_gh(&pr_view(&head, true, "[]"), &state_arm);
-    let core = core_with_gh(&fake, &gh);
+    let clock = std::sync::Arc::new(FakeClock::default());
+    let core = editor_core::Core::new(editor_core::CoreConfig {
+        gh: Some(gh.path()),
+        clock: Some(clock.clone()),
+        ..editor_core::CoreConfig::new(fake.command())
+    });
     open(&core, &setup.repo()).await;
     let review = core.open_code_review(7).await.unwrap();
     let done = |rows: Vec<editor_core::WorktreeMerge>| {
@@ -1055,6 +1060,9 @@ async fn a_merged_prs_review_is_done() {
     };
     assert_eq!(done(core.merge_overview().await.unwrap()), Some(false));
     std::fs::write(&marker, "").unwrap();
+    // (GitHub is asked again only once its last answer is a few minutes old.)
+    assert_eq!(done(core.merge_overview().await.unwrap()), Some(false));
+    clock.advance(std::time::Duration::from_secs(11 * 60));
     assert_eq!(done(core.merge_overview().await.unwrap()), Some(true));
 }
 

@@ -75,23 +75,23 @@ impl Reviewer {
     }
 }
 
-/// What `gh api graphql` is asked for the open threads on the user's open PRs (`$q` is
-/// `OPEN_SEARCH`).
-pub(crate) const COUNT_QUERY: &str = "query($q: String!) {
-  search(query: $q, type: ISSUE, first: 100) {
-    nodes {
-      ... on PullRequest {
-        number
-        reviewThreads(first: 100) { nodes { isResolved comments(first: 2) { nodes { author { login } body } } } }
-      }
-    }
-  }
-}";
+/// What `gh api graphql` is asked for the open threads on PRs `numbers` of the repo (`$owner`,
+/// `$name`). Each PR is asked for by number, not through a search: GitHub's rate limit counts a
+/// search's PRs at the most it could return (100 PRs of 100 threads cost 101 points a time), not
+/// at how many there are.
+pub(crate) fn count_query(numbers: &[u64]) -> String {
+    let prs: String = numbers
+        .iter()
+        .map(|n| {
+            format!(
+                "\n    pr{n}: pullRequest(number: {n}) {{ number reviewThreads(first: 100) {{ nodes {{ isResolved comments(first: 2) {{ nodes {{ author {{ login }} body }} }} }} }} }}"
+            )
+        })
+        .collect();
+    format!("query($owner: String!, $name: String!) {{\n  repository(owner: $owner, name: $name) {{{prs}\n  }}\n}}")
+}
 
-/// The user's open PRs in the Worktree's repo (`gh` fills it in).
-pub(crate) const OPEN_SEARCH: &str = "repo:{owner}/{repo} is:pr is:open author:@me";
-
-/// Reads `COUNT_QUERY`'s answer: by PR number, how many threads `reviewer` started that still ask
+/// Reads `count_query`'s answer: by PR number, how many threads `reviewer` started that still ask
 /// for something (PRs with none left out).
 pub(crate) fn open_counts(stdout: &str, reviewer: Reviewer) -> Result<HashMap<u64, u32>, String> {
     #[derive(Deserialize)]
@@ -100,13 +100,13 @@ pub(crate) fn open_counts(stdout: &str, reviewer: Reviewer) -> Result<HashMap<u6
     }
     #[derive(Deserialize)]
     struct Data {
-        search: Nodes<Pr>,
+        // (Each PR under its alias; one that couldn't be read comes as null.)
+        repository: HashMap<String, Option<Pr>>,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Pr {
-        // (A search node that isn't a PR comes as `{}`.)
-        number: Option<u64>,
+        number: u64,
         #[serde(default)]
         review_threads: Nodes<Thread>,
     }
@@ -121,9 +121,9 @@ pub(crate) fn open_counts(stdout: &str, reviewer: Reviewer) -> Result<HashMap<u6
         .map_err(|e| format!("gh said something unexpected: {e}"))?;
     Ok(answer
         .data
-        .search
-        .nodes
-        .into_iter()
+        .repository
+        .into_values()
+        .flatten()
         .filter_map(|pr| {
             let open = pr
                 .review_threads
@@ -131,7 +131,7 @@ pub(crate) fn open_counts(stdout: &str, reviewer: Reviewer) -> Result<HashMap<u6
                 .iter()
                 .filter(|t| reviewer.asks_on(t.is_resolved, &t.comments.nodes))
                 .count() as u32;
-            (open > 0).then_some((pr.number?, open))
+            (open > 0).then_some((pr.number, open))
         })
         .collect())
 }
@@ -696,13 +696,13 @@ mod tests {
 
     #[test]
     fn claudes_threads_count_only_while_unanswered() {
-        let out = r#"{"data":{"search":{"nodes":[
-            {"number":4,"reviewThreads":{"nodes":[
+        let out = r#"{"data":{"repository":{
+            "pr4":{"number":4,"reviewThreads":{"nodes":[
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"claude"}}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"claude"}},{"author":{"login":"me"}}]}},
                 {"isResolved":true,"comments":{"nodes":[{"author":{"login":"claude"}}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}}]}}
-        ]}}}"#;
+        }}}"#;
         assert_eq!(
             open_counts(out, Reviewer::Claude).unwrap(),
             HashMap::from([(4, 1)])
@@ -715,14 +715,14 @@ mod tests {
 
     #[test]
     fn findings_of_claudes_review_workflow_count_until_resolved_even_when_replied_to() {
-        let out = r#"{"data":{"search":{"nodes":[
-            {"number":4,"reviewThreads":{"nodes":[
+        let out = r#"{"data":{"repository":{
+            "pr4":{"number":4,"reviewThreads":{"nodes":[
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Should fix** · F1: Off by one\n\n<!-- claude-finding id=F1 -->"}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Nit** · F2: Name\n\n<!-- claude-finding id=F2 -->"},{"author":{"login":"me"},"body":"Keep it short."}]}},
                 {"isResolved":true,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"**Nit** · F3: Gone\n\n<!-- claude-finding id=F3 -->"}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"github-actions"},"body":"Lint failed here."}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"ann"},"body":"<!-- claude-finding id=F9 -->"}]}}]}}
-        ]}}}"#;
+        }}}"#;
         assert_eq!(
             open_counts(out, Reviewer::Claude).unwrap(),
             HashMap::from([(4, 2)])
@@ -773,16 +773,16 @@ mod tests {
 
     #[test]
     fn open_counts_are_of_threads_code_rabbit_started_and_not_resolved() {
-        let out = r#"{"data":{"search":{"nodes":[
-            {"number":4,"reviewThreads":{"nodes":[
+        let out = r#"{"data":{"repository":{
+            "pr4":{"number":4,"reviewThreads":{"nodes":[
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}},
                 {"isResolved":true,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"ann"}}]}},
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"coderabbitai"}}]}}]}},
-            {"number":7,"reviewThreads":{"nodes":[
+            "pr7":{"number":7,"reviewThreads":{"nodes":[
                 {"isResolved":false,"comments":{"nodes":[{"author":{"login":"ann"}}]}}]}},
-            {}
-        ]}}}"#;
+            "pr9":null
+        }}}"#;
         let counts = open_counts(out, Reviewer::CodeRabbit).unwrap();
         assert_eq!(counts, HashMap::from([(4, 2)]));
     }

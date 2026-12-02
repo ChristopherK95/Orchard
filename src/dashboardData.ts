@@ -27,6 +27,8 @@ const [requestsLoading, setRequestsLoading] = createSignal(false);
 const [requestsRefreshedAt, setRequestsRefreshedAt] = createSignal<number | null>(null);
 let requestsFrom = "";
 let requestsAsked = 0;
+/** The Worktree a read is under way from, so another isn't started beside it. */
+let requestsAsking: string | null = null;
 
 /** The reviews requested from the user as last read (most recently asked first), and how that went. */
 export const reviewRequests = {
@@ -38,8 +40,9 @@ export const reviewRequests = {
 };
 
 async function loadRequests() {
-  if (!requestsFrom) return;
+  if (!requestsFrom || requestsAsking === requestsFrom) return;
   const n = ++requestsAsked;
+  requestsAsking = requestsFrom;
   setRequestsLoading(true);
   try {
     const next = await core.reviewRequests(requestsFrom);
@@ -52,7 +55,10 @@ async function loadRequests() {
     setRequestsError(String(err));
     void afterGitHubFailed(loadRequests);
   } finally {
-    if (n === requestsAsked) setRequestsLoading(false);
+    if (n === requestsAsked) {
+      setRequestsLoading(false);
+      requestsAsking = null;
+    }
   }
 }
 
@@ -74,6 +80,7 @@ export function watchReviewRequests(worktree: () => string) {
     clearInterval(timer);
     requestsFrom = "";
     requestsAsked++;
+    requestsAsking = null;
   });
 }
 
