@@ -1,6 +1,9 @@
 // Typed access to the Rust core over Tauri IPC. The shapes mirror editor-core's serde types.
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, type InvokeArgs, invoke as invokeRaw } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { timeIpc } from "./perf";
+
+const invoke = <T>(command: string, args?: InvokeArgs) => timeIpc(command, invokeRaw<T>(command, args));
 
 export type SessionId = number;
 export type SessionState = "working" | "needsYou" | "idle" | "suspended" | "exited";
@@ -1433,8 +1436,9 @@ export const core = {
   hideTerminal: (slot: string) => invoke<void>("hide_terminal", { slot }),
   /** Stops a shell and everything it started. */
   closeTerminal: (id: number) => invoke<void>("close_terminal", { id }),
-  /** True when launched by the memory benchmark (ticket 05). */
-  benchMode: () => invoke<boolean>("bench_mode"),
+  /** Which benchmark scenario launched the app, if one did: the memory budget's (ticket 05) or
+   *  the responsiveness one's (.scratch/performance). */
+  benchScenario: () => invoke<"memory" | "responsiveness" | null>("bench_scenario"),
   /** Records that the benchmark scenario reached `phase`. */
   benchMark: (phase: string) => invoke<void>("bench_mark", { phase }),
   onEvent: (handler: (event: CoreEvent) => void): Promise<UnlistenFn> =>
