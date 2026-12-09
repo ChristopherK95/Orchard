@@ -47,6 +47,11 @@
 //! `session/request_permission` (id `"perm-1"`, `"perm-2"`, …) and waits for the answer, which it
 //! echoes as a `[permission <optionId>]` chunk before sending `chunks`.
 //!
+//! A turn's `"background": true` streams its `chunks` (and writes its `write` files, each `afterMs`
+//! from the turn's start) on a thread of its own and answers the `session/prompt` when done, so
+//! several sessions can stream at once (the responsiveness benchmark's turns). Only `chunks`,
+//! `delayMs` and `write` apply, and it isn't kept in the history.
+//!
 //! Each finished turn (the prompt and the Agent's reply) is kept in the JSON file named by
 //! `FAKE_ACP_HISTORY`, like Claude Code's own transcripts, so `session/load` can replay it as
 //! `user_message_chunk` / `agent_message_chunk` updates, even from a later process.
@@ -153,6 +158,9 @@ struct Turn {
     /// Change mode by itself, as on leaving plan mode (sent as a `current_mode_update` after the
     /// chunks).
     set_mode: Option<String>,
+    /// Stream on a thread of its own, without blocking other sessions' prompts.
+    #[serde(default)]
+    background: bool,
 }
 
 #[derive(Deserialize)]
@@ -345,6 +353,11 @@ impl Agent {
                 "session/list" => self.list(),
                 "session/set_mode" => json!({}),
                 "session/close" => self.close(&params),
+                "session/prompt" if self.script.turns.front().is_some_and(|t| t.background) => {
+                    let turn = self.script.turns.pop_front().expect("a turn");
+                    self.stream_in_background(id, &params, turn);
+                    continue;
+                }
                 "session/prompt" => self.prompt(&params),
                 _ => {
                     if let Some(id) = id {
@@ -525,6 +538,34 @@ impl Agent {
             Some(usage) => json!({ "stopReason": "end_turn", "usage": usage }),
             None => json!({ "stopReason": "end_turn" }),
         }
+    }
+
+    fn stream_in_background(&self, id: Option<Value>, params: &Value, turn: Turn) {
+        let session_id = params["sessionId"].clone();
+        let cwd = session_id
+            .as_str()
+            .and_then(|id| self.cwds.get(id))
+            .cloned()
+            .unwrap_or_default();
+        for write in turn.write {
+            let cwd = cwd.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(write.after_ms));
+                std::fs::write(Path::new(&cwd).join(&write.path), &write.text).expect("write a file");
+            });
+        }
+        std::thread::spawn(move || {
+            for chunk in &turn.chunks {
+                std::thread::sleep(Duration::from_millis(turn.delay_ms));
+                notify_update(
+                    &session_id,
+                    json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": chunk } }),
+                );
+            }
+            if let Some(id) = id {
+                send(json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }));
+            }
+        });
     }
 
     /// Announces each tool call (pending), then updates it to its final status.

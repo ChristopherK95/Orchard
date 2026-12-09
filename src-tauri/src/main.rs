@@ -1677,10 +1677,18 @@ async fn set_permission_mode(
 }
 
 /// Benchmark mode (ticket 05): `ORCHARD_BENCH` names a file the frontend's scripted scenario
-/// appends phase markers to, so `scripts/bench-memory.ps1` knows when to measure.
-#[tauri::command]
+/// appends phase markers to, so `scripts/bench-memory.ps1` knows when to measure (or, in the
+/// responsiveness scenario, a summary of each phase for `scripts/bench-responsiveness.mjs`).
 fn bench_mode() -> bool {
     std::env::var_os("ORCHARD_BENCH").is_some()
+}
+
+/// The benchmark's scenario: `ORCHARD_BENCH_SCENARIO`, the memory budget's by default.
+#[tauri::command]
+fn bench_scenario() -> Option<String> {
+    bench_mode().then(|| {
+        std::env::var("ORCHARD_BENCH_SCENARIO").unwrap_or_else(|_| "memory".into())
+    })
 }
 
 #[tauri::command]
@@ -2075,7 +2083,7 @@ fn main() {
             set_permission_mode,
             transcript_page_before,
             notify_session,
-            bench_mode,
+            bench_scenario,
             bench_mark,
             show_session,
             hide_tabs,
