@@ -2,11 +2,20 @@
 // only in a dev build (where each long frame is logged with what was going on) and in the
 // responsiveness benchmark (which reads a summary per phase), since watching every frame keeps the
 // webview from idling.
+import { invoke } from "@tauri-apps/api/core";
 
 /** A frame longer than this is a hitch (three missed frames at 60 Hz). */
 const HITCH_MS = 50;
 /** An IPC call longer than this missed a frame. */
 const SLOW_IPC_MS = 16;
+/** A dev build logs IPC calls longer than this (most async ones take a few frames). */
+const LOG_IPC_MS = 100;
+
+/** To the webview console and, so it's at hand without the inspector, the terminal of `pnpm dev`. */
+function report(line: string, details: Record<string, unknown>) {
+  console.warn(`[perf] ${line}`, details);
+  void invoke("perf_log", { line: `${new Date().toISOString().slice(11, 23)} ${line} ${JSON.stringify(details)}` }).catch(() => {});
+}
 
 let on = false;
 let log = false;
@@ -25,8 +34,9 @@ export function startPerf(opts: { logHitches: boolean; describe?: () => Record<s
     // A hidden window gets no frames at all, which isn't a hitch.
     if (!document.hidden) {
       const ms = now - last;
-      frames.push(ms);
-      if (log && ms > HITCH_MS) console.warn(`[perf] ${Math.round(ms)} ms frame`, context());
+      // A dev build only logs: nothing takes its summary, so it mustn't pile up.
+      if (!log) frames.push(ms);
+      else if (ms > HITCH_MS) report(`${Math.round(ms)} ms frame`, context());
     }
     last = now;
     requestAnimationFrame(tick);
@@ -40,6 +50,10 @@ export function timeIpc<T>(command: string, call: Promise<T>): Promise<T> {
   const start = performance.now();
   const done = () => {
     const ms = performance.now() - start;
+    if (log) {
+      if (ms > LOG_IPC_MS) report(`${Math.round(ms)} ms ${command}`, context());
+      return;
+    }
     if (ms <= SLOW_IPC_MS) return;
     const times = ipc.get(command) ?? [];
     times.push(ms);

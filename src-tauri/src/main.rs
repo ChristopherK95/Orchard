@@ -1705,6 +1705,12 @@ fn bench_mark(phase: String) -> CommandResult<()> {
     writeln!(file, "{phase}").map_err(|e| e.to_string())
 }
 
+/// A dev build's hitches and slow IPC calls (`src/perf.ts`), printed where `pnpm dev` runs.
+#[tauri::command]
+fn perf_log(line: String) {
+    eprintln!("[perf] {line}");
+}
+
 /// Shows an OS notification about a session; clicking it opens that session's Tab.
 #[tauri::command]
 fn notify_session(app: AppHandle, session_id: SessionId, title: String, body: String) {
@@ -2085,6 +2091,7 @@ fn main() {
             notify_session,
             bench_scenario,
             bench_mark,
+            perf_log,
             show_session,
             hide_tabs,
             pinned_worktrees,
