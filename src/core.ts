@@ -1295,8 +1295,8 @@ export const core = {
   myDonePullRequests: (worktree: string) => invoke<MyPullRequest[]>("my_done_pull_requests", { worktree }),
   /** Until when (ms since the epoch) GitHub's rate limit is used up for `gh`, if it is now: asking GitHub fails at once till then. */
   githubRateLimitedUntil: () => invoke<number | null>("github_rate_limited_until"),
-  /** The Dashboard's Worktrees that need attention, main checkout first, each with every reason. */
-  worktreeAttention: () => invoke<WorktreeAttention[]>("worktree_attention"),
+  /** The Dashboard's Worktrees that need attention, main checkout first, each with every reason; with `changed`, only those are read again. */
+  worktreeAttention: (changed?: string[]) => invoke<WorktreeAttention[]>("worktree_attention", { changed: changed ?? null }),
   /** The open, non-draft PRs in the Worktree's repo asking the user for a review, most recently asked first. */
   reviewRequests: (worktree: string) => invoke<ReviewRequest[]>("review_requests", { worktree }),
   /** The Dashboard's statistics for the Worktree's repo over the last `days` days, each against the period before. */

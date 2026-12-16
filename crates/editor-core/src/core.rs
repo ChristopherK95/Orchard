@@ -826,6 +826,9 @@ struct Inner {
     /// Each Worktree's merged state as the Worktrees overview last worked it out, and what it was
     /// worked out from: it only changes when one of those does.
     merged: Mutex<HashMap<PathBuf, (MergeKey, MergeState)>>,
+    /// Each Worktree's attention row as last read (`None`: it needs none), so the Dashboard can
+    /// read again only the Worktrees whose git status changed.
+    attention: Mutex<HashMap<PathBuf, Option<WorktreeAttention>>>,
     /// What GitHub last said (and when, by `clock`) about each branch's PR closed without merging,
     /// by branch and the HEAD it was asked at; and whether each Review Worktree's PR is over.
     closed_prs: Mutex<ClosedPrs>,
@@ -1128,6 +1131,7 @@ impl Core {
             last_fetch: Mutex::default(),
             last_focus_relist: Mutex::default(),
             merged: Mutex::default(),
+            attention: Mutex::default(),
             closed_prs: Mutex::default(),
             reviews_over: Mutex::default(),
             remote_op: tokio::sync::Mutex::new(()),
@@ -2675,19 +2679,30 @@ impl Core {
 
     /// The Dashboard's Worktrees that need attention (the main checkout too), main checkout first,
     /// each with every reason: uncommitted changes, commits not pushed, behind its upstream, no
-    /// upstream but commits since its Base, or a merge or rebase in progress.
-    pub async fn worktree_attention(&self) -> Result<Vec<WorktreeAttention>, CoreError> {
+    /// upstream but commits since its Base, or a merge or rebase in progress. With `changed`, only
+    /// those Worktrees (and any not read before) are read again; the rest are as last read.
+    pub async fn worktree_attention(
+        &self,
+        changed: Option<&[PathBuf]>,
+    ) -> Result<Vec<WorktreeAttention>, CoreError> {
         self.workspace()?;
+        let worktrees = self.worktrees();
+        let known = self.inner.attention.lock().expect("attention lock").clone();
+        let stale = |path: &PathBuf| {
+            !known.contains_key(path) || changed.is_none_or(|changed| changed.contains(path))
+        };
         // Each Worktree's git status scans its folder, so they're read side by side (a few at a
-        // time), and listed in the Worktrees' order.
+        // time).
         let limit = Arc::new(tokio::sync::Semaphore::new(6));
         let mut reading = tokio::task::JoinSet::new();
-        for (i, info) in self.worktrees().into_iter().enumerate() {
+        for info in worktrees.iter().filter(|w| stale(&w.path)).cloned() {
             let (core, limit) = (self.clone(), limit.clone());
             reading.spawn(async move {
                 let _turn = limit.acquire().await;
                 // One git can't read (its folder deleted outside the editor) is left out.
-                let status = git::status(&info.path).await.ok()?;
+                let Ok(status) = git::status(&info.path).await else {
+                    return (info.path, None);
+                };
                 let since_base = if status.branch.is_some() && status.upstream.is_none() {
                     let (base, _) = core.base_of(&info.path).await;
                     git::count_not_in(&info.path, &base, "HEAD").await
@@ -2695,24 +2710,26 @@ impl Core {
                     0
                 };
                 let reasons = dashboard::reasons(&status, since_base);
-                (!reasons.is_empty()).then_some((
-                    i,
-                    WorktreeAttention {
-                        path: info.path,
-                        branch: info.branch,
-                        reasons,
-                    },
-                ))
+                let row = (!reasons.is_empty()).then(|| WorktreeAttention {
+                    path: info.path.clone(),
+                    branch: info.branch,
+                    reasons,
+                });
+                (info.path, row)
             });
         }
-        let mut listed = vec![];
+        let mut read = HashMap::new();
         while let Some(done) = reading.join_next().await {
-            if let Some(row) = done.map_err(|e| CoreError::Git(e.to_string()))? {
-                listed.push(row);
-            }
+            let (path, row) = done.map_err(|e| CoreError::Git(e.to_string()))?;
+            read.insert(path, row);
         }
-        listed.sort_by_key(|(i, _)| *i);
-        Ok(listed.into_iter().map(|(_, row)| row).collect())
+        let mut cache = self.inner.attention.lock().expect("attention lock");
+        cache.extend(read);
+        cache.retain(|path, _| worktrees.iter().any(|w| &w.path == path));
+        Ok(worktrees
+            .iter()
+            .filter_map(|w| cache.get(&w.path).cloned().flatten())
+            .collect())
     }
 
     fn sessions_in(&self, worktree: &Path) -> Vec<Arc<Session>> {

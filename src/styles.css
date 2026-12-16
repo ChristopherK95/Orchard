@@ -190,6 +190,7 @@ kbd { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; f
 .state-dot { flex: none; width: 14px; height: 14px; }
 .state-dot.working { color: var(--working); }
 .state-dot.working .pulse { animation: breathe 1.6s ease-in-out infinite; transform-origin: center; }
+.state-dot.still .pulse { animation: none; }
 .state-dot.needsYou { color: var(--needs-you); }
 .state-dot.idle { color: var(--idle); }
 .state-dot.suspended { color: var(--suspended); }

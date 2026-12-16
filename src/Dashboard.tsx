@@ -256,7 +256,7 @@ export function Dashboard(props: {
           <Section icon={<Sparkles />} title="Sessions">
             <p class="dashboard-line">
               <span class="dashboard-count">
-                <StateDot state="working" />
+                <StateDot state="working" still />
                 {count("working")} Working
               </span>
               <span class="dashboard-count">

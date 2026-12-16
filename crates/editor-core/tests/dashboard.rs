@@ -71,7 +71,7 @@ async fn worktrees_needing_attention_are_listed_with_every_reason() {
     setup.push_to_origin("d", "second");
     git(&d, &["fetch", "--quiet"]);
 
-    let listed = core.worktree_attention().await.unwrap();
+    let listed = core.worktree_attention(None).await.unwrap();
     let reasons = |path: &Path| {
         listed
             .iter()
@@ -269,9 +269,41 @@ async fn a_worktree_whose_folder_is_gone_doesnt_hide_the_others() {
     // Deleted outside the editor, so git still has it.
     std::fs::remove_dir_all(&gone).unwrap();
 
-    let listed = core.worktree_attention().await.unwrap();
+    let listed = core.worktree_attention(None).await.unwrap();
     assert!(listed.iter().any(|w| w.path == kept), "{listed:?}");
     assert!(!listed.iter().any(|w| w.path == gone), "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_worktrees_named_as_changed_are_read_again() {
+    let setup = RepoWithOrigin::new();
+    let fake = FakeAgent::new(r#"{"turns":[]}"#);
+    let core = core_with(&fake);
+    core.open_workspace(&setup.repo()).await.unwrap();
+
+    let a = new_worktree(&core, "a").await;
+    let b = new_worktree(&core, "b").await;
+    let listed = core.worktree_attention(None).await.unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+
+    std::fs::write(a.join("one.txt"), "1").unwrap();
+    std::fs::write(b.join("one.txt"), "1").unwrap();
+    let paths = |listed: &[editor_core::WorktreeAttention]| {
+        listed.iter().map(|w| w.path.clone()).collect::<Vec<_>>()
+    };
+
+    // Only `b` is read again; `a` is as it was last read.
+    let listed = core.worktree_attention(Some(&[b.clone()])).await.unwrap();
+    assert_eq!(paths(&listed), [b.clone()]);
+
+    // Then `a` too, listed in the Worktrees' order.
+    let listed = core.worktree_attention(Some(&[a.clone()])).await.unwrap();
+    assert_eq!(paths(&listed), [a.clone(), b.clone()]);
+
+    // Asking for all reads every one again.
+    std::fs::remove_file(a.join("one.txt")).unwrap();
+    let listed = core.worktree_attention(None).await.unwrap();
+    assert_eq!(paths(&listed), [b]);
 }
 
 #[cfg(unix)]

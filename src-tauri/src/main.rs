@@ -1186,12 +1186,15 @@ async fn my_pull_requests(
         .map_err(|e| e.to_string())
 }
 
-/// The Dashboard's Worktrees that need attention, each with why.
+/// The Dashboard's Worktrees that need attention, each with why: only `changed` read again, if given.
 #[tauri::command]
 async fn worktree_attention(
     core: State<'_, Core>,
+    changed: Option<Vec<PathBuf>>,
 ) -> CommandResult<Vec<editor_core::WorktreeAttention>> {
-    core.worktree_attention().await.map_err(|e| e.to_string())
+    core.worktree_attention(changed.as_deref())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// The open PRs in the Worktree's repo asking the user for a review.

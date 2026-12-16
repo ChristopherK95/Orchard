@@ -12,8 +12,9 @@ import { afterGitHubFailed } from "./rateLimit";
 
 /** How often the review requests are asked for again while the Workspace is open (as the user's PRs). */
 const EVERY_MS = 5 * 60_000;
-/** A burst of git status events (a checkout, a rebase) reads the attention list once. */
-const COALESCE_MS = 300;
+/** A burst of git status events (a checkout, a rebase, an Agent at work) reads the attention list
+ *  once: an Agent changes files all the time, and each read runs git. */
+const COALESCE_MS = 2000;
 /** Worktree changes (a rebase, a run of commits) read the clean-up list once. */
 const CLEAN_UP_COALESCE_MS = 1000;
 /** How old the clean-up list may be when the Dashboard is shown again before it's read again. */
@@ -91,12 +92,20 @@ let attentionAsked = 0;
 /** The Worktrees (the main checkout too) that need attention, each with every reason. */
 export const attention = { list: attentionList, error: attentionError };
 
-async function loadAttention() {
+/** `next`, with each row equal to one in `previous` kept as that row, so its DOM isn't rebuilt. */
+function keepUnchanged<T>(previous: T[], next: T[]): T[] {
+  const known = new Map(previous.map((row) => [JSON.stringify(row), row]));
+  return next.map((row) => known.get(JSON.stringify(row)) ?? row);
+}
+
+/** Reads the attention list again: `changed` names the Worktrees whose git status changed, or
+ *  `all` when every one is read again. */
+async function loadAttention(changed: Set<string> | "all") {
   const n = ++attentionAsked;
   try {
-    const next = await core.worktreeAttention();
+    const next = await core.worktreeAttention(changed === "all" ? undefined : [...changed]);
     if (n !== attentionAsked) return;
-    setAttentionList(next);
+    setAttentionList((previous) => keepUnchanged(previous, next));
     setAttentionError("");
   } catch (err) {
     if (n === attentionAsked) setAttentionError(String(err));
@@ -104,23 +113,31 @@ async function loadAttention() {
 }
 
 /** Keeps `attention` read while `visible`: now, and again shortly after Worktrees or their git
- *  status change. Reading it runs git in every Worktree, and an Agent at work changes git status
- *  all the time, so while the Dashboard is hidden a change only marks it out of date. */
+ *  status change (only the Worktrees that changed). Reading it runs git, and an Agent at work
+ *  changes git status all the time, so while the Dashboard is hidden a change only marks it out of
+ *  date. */
 export function watchAttention(visible: () => boolean) {
   setAttentionList([]);
   setAttentionError("");
-  let stale = true;
+  let changed: Set<string> | "all" = "all";
   let due: ReturnType<typeof setTimeout> | undefined;
-  const soon = () => {
-    stale = true;
+  const read = (after: number) => {
     if (due !== undefined || !visible()) return;
     due = setTimeout(() => {
       due = undefined;
-      stale = false;
-      void loadAttention();
-    }, COALESCE_MS);
+      const reading = changed;
+      changed = new Set();
+      void loadAttention(reading);
+    }, after);
   };
-  createEffect(on(visible, (shown) => shown && stale && soon()));
+  /** `worktree`'s git status changed, or with none, the Worktrees did. */
+  const soon = (worktree?: string) => {
+    if (worktree === undefined) changed = "all";
+    else if (changed !== "all") changed.add(worktree);
+    read(COALESCE_MS);
+  };
+  // (Shown again, what changed meanwhile is read at once.)
+  createEffect(on(visible, (shown) => shown && (changed === "all" || changed.size > 0) && read(0)));
   let stop: (() => void) | undefined;
   let alive = true;
   onCleanup(() => {
@@ -131,7 +148,8 @@ export function watchAttention(visible: () => boolean) {
   });
   void core
     .onEvent((event) => {
-      if (event.kind === "worktreesChanged" || event.kind === "gitStatusChanged") soon();
+      if (event.kind === "worktreesChanged") soon();
+      else if (event.kind === "gitStatusChanged") soon(event.worktree);
     })
     .then((unlisten) => (alive ? (stop = unlisten) : unlisten()));
 }
@@ -166,7 +184,7 @@ async function loadCleanUp() {
   try {
     const next = await mergeOverview();
     if (n !== cleanUpAsked) return;
-    setCleanUpList(next.filter(canGo));
+    setCleanUpList((previous) => keepUnchanged(previous, next.filter(canGo)));
     setCleanUpError("");
   } catch (err) {
     if (n === cleanUpAsked) setCleanUpError(String(err));
