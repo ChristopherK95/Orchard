@@ -1,12 +1,13 @@
 // The Agent session state dot: one silhouette per state, so it reads without colour (Foundations ·
-// Agent session states). Drawn on a 14 px box; the Working ring breathes unless motion is reduced.
+// Agent session states). Drawn on a 14 px box; the Working ring breathes unless motion is reduced
+// or the dot is `still` (a legend, not a session: WebKitGTK repaints an SVG animation each frame).
 import { Match, Switch } from "solid-js";
 import type { SessionState } from "./core";
 import { STATE_LABEL } from "./stateLabels";
 
-export function StateDot(props: { state: SessionState; title?: string }) {
+export function StateDot(props: { state: SessionState; title?: string; still?: boolean }) {
   return (
-    <svg class={`state-dot ${props.state}`} viewBox="0 0 14 14" width="14" height="14" aria-hidden={props.title ? undefined : "true"}>
+    <svg class={`state-dot ${props.state}`} classList={{ still: props.still }} viewBox="0 0 14 14" width="14" height="14" aria-hidden={props.title ? undefined : "true"}>
       {props.title && <title>{props.title}</title>}
       <Switch>
         <Match when={props.state === "working"}>
