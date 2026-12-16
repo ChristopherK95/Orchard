@@ -35,8 +35,8 @@ use crate::files::{
 };
 use crate::git;
 use crate::git_status::{
-    BaseChange, BaseChanges, ChangeKind, CommitOutcome, CommitRequest, GitStatus, PullOutcome,
-    PushOutcome,
+    BaseChange, BaseChanges, ChangeKind, CommitOutcome, CommitRequest, GitStatus, MergeOutcome,
+    PullOutcome, PushOutcome,
 };
 use crate::merge_conflicts::MergeConflicts;
 use crate::merged::{self, MergeState, ReviewRow, WorktreeMerge};
@@ -4942,6 +4942,87 @@ impl Core {
             (ahead, behind) => PullOutcome::Diverged { ahead, behind },
         };
         Ok(outcome)
+    }
+
+    /// Fetches, fast-forwards the Worktree's branch to its upstream (stopping if they've diverged),
+    /// fetches `branch` (a PR's base) from `origin`, then merges `origin/<branch>` into the
+    /// Worktree's branch and pushes it: what "Rebase" on the Dashboard's PR rows does. Conflicts
+    /// leave the merge in progress, unpushed. Asks first while a session there is mid-turn, unless `even_if_working`.
+    pub async fn merge_from_origin(
+        &self,
+        worktree: &Path,
+        branch: &str,
+        even_if_working: bool,
+    ) -> Result<MergeOutcome, CoreError> {
+        let worktree = self.known_worktree(worktree)?;
+        if !even_if_working {
+            let working = self.mid_turn(&worktree);
+            if !working.is_empty() {
+                return Ok(MergeOutcome::SessionsWorking { sessions: working });
+            }
+        }
+        if git::current_branch(&worktree).await.is_none() {
+            return Err(CoreError::Git(
+                "HEAD is detached: check out a branch to merge into.".into(),
+            ));
+        }
+        let _one_at_a_time = self.inner.remote_op.lock().await;
+        // The branch is pulled first (fast-forward only), so the merge and the push start from
+        // what's on its remote: one behind it would have its push turned down.
+        self.inner.fetch(&worktree).await.map_err(CoreError::Git)?;
+        git::fetch_branches(&worktree, &[branch])
+            .await
+            .map_err(CoreError::Git)?;
+        // (A branch with no upstream yet, or whose upstream is gone, has nothing to pull.)
+        let pulled = match git::ahead_behind(&worktree).await {
+            None | Some((_, 0)) => 0,
+            Some((0, behind)) => {
+                let pulled = git::fast_forward(&worktree).await;
+                self.inner.git_changed(worktree.clone());
+                pulled.map_err(CoreError::Git)?;
+                behind
+            }
+            Some((ahead, behind)) => return Ok(MergeOutcome::Diverged { ahead, behind }),
+        };
+        let theirs = format!("origin/{branch}");
+        let commits = git::commits_missing(&worktree, &theirs)
+            .await
+            .map_err(CoreError::Git)?;
+        if commits == 0 {
+            self.inner.git_changed(worktree);
+            return Ok(MergeOutcome::UpToDate { pulled });
+        }
+        let merged = git::merge(&worktree, &theirs).await;
+        let files = match merged {
+            Ok(files) => files,
+            Err(e) => {
+                self.inner.git_changed(worktree);
+                return Err(CoreError::Git(e));
+            }
+        };
+        if !files.is_empty() {
+            self.inner.git_changed(worktree);
+            return Ok(MergeOutcome::Conflicts { pulled, files });
+        }
+        let pushed = git::push(&worktree, &self.push_args().await, None).await;
+        self.inner.git_changed(worktree);
+        Ok(match pushed {
+            Ok(PushOutcome::Pushed { to }) => MergeOutcome::Merged {
+                pulled,
+                commits,
+                to,
+            },
+            Ok(PushOutcome::Rejected) => MergeOutcome::MergedNotPushed {
+                pulled,
+                commits,
+                reason: "the remote has commits this branch hasn't: pull first, then push".into(),
+            },
+            Err(reason) => MergeOutcome::MergedNotPushed {
+                pulled,
+                commits,
+                reason,
+            },
+        })
     }
 
     /// The window got focus: the Worktree list may have moved on while it was in the background,

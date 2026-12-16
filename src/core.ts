@@ -958,6 +958,21 @@ export type PullOutcome =
   /** A merge or rebase would be needed: left to an Agent or a terminal. */
   | { kind: "diverged"; ahead: number; behind: number };
 
+/** What merging `origin/<branch>` (a PR's base) into a Worktree's branch did. */
+export type MergeOutcome =
+  /** Sessions in the Worktree are mid-turn: ask first. */
+  | { kind: "sessionsWorking"; sessions: string[] }
+  /** The branch and its remote have both moved on: nothing was done. */
+  | { kind: "diverged"; ahead: number; behind: number }
+  /** `pulled`: the commits first fast-forwarded from the branch's upstream. */
+  | { kind: "upToDate"; pulled: number }
+  /** Merged, then pushed to `to` (`remote/branch`). */
+  | { kind: "merged"; pulled: number; commits: number; to: string }
+  /** Merged, but the push failed or was turned down. */
+  | { kind: "mergedNotPushed"; pulled: number; commits: number; reason: string }
+  /** The merge stopped on conflicts in these files and is left in progress. */
+  | { kind: "conflicts"; pulled: number; files: string[] };
+
 /** A hand edit to a file the session read or edited, waiting for its next prompt. */
 export interface EditNote {
   path: string;
@@ -1250,6 +1265,8 @@ export const core = {
   gitPush: (worktree: string) => invoke<PushOutcome>("git_push", { worktree }),
   /** Fast-forward only. */
   gitPull: (worktree: string, evenIfWorking = false) => invoke<PullOutcome>("git_pull", { worktree, evenIfWorking }),
+  /** Pulls the Worktree's branch (fast-forward only), fetches `branch` (a PR's base) from origin and merges `origin/<branch>` into the Worktree's branch, then pushes it. */
+  mergeFromOrigin: (worktree: string, branch: string, evenIfWorking = false) => invoke<MergeOutcome>("merge_from_origin", { worktree, branch, evenIfWorking }),
   /** The window got focus: the core lists the Worktrees again, and fetches if it's due. */
   windowFocused: () => invoke<void>("window_focused"),
   /** Switches the Worktree to another branch (local, or remote: it gets a local one tracking it). */
