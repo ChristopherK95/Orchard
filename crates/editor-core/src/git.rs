@@ -1401,6 +1401,48 @@ pub(crate) async fn has_upstream_set(worktree: &Path) -> bool {
     }
 }
 
+/// How many commits `rev` has that HEAD hasn't.
+pub(crate) async fn commits_missing(worktree: &Path, rev: &str) -> Result<u32, String> {
+    let range = format!("HEAD..{rev}");
+    let out = run(worktree, &["rev-list", "--count", &range]).await?;
+    out.trim()
+        .parse()
+        .map_err(|_| format!("git rev-list said {out:?}"))
+}
+
+/// Merges `rev` into the checked-out branch with git's own message. Runs the repo's hooks, as a
+/// commit does. On conflicts the merge is left in progress, for the user (or an Agent) to resolve or
+/// abort, and the conflicted paths come back as `Ok`; any other failure is git's message.
+pub(crate) async fn merge(worktree: &Path, rev: &str) -> Result<Vec<String>, String> {
+    let mut cmd = git_with_profile(worktree).await;
+    cmd.args(["merge", "--no-edit", "--quiet", rev])
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().map_err(|e| format!("could not run git: {e}"))?;
+    let out = tokio::time::timeout(COMMIT_TIMEOUT, crate::process::collect(child, None))
+        .await
+        .map_err(|_| {
+            "The merge took too long (a hook or signing prompt?) and was stopped.".to_owned()
+        })?
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if out.status.success() {
+        return Ok(vec![]);
+    }
+    let conflicted = run(worktree, &["diff", "--name-only", "--diff-filter=U", "-z"])
+        .await
+        .unwrap_or_default();
+    let files: Vec<String> = conflicted
+        .split('\0')
+        .filter(|f| !f.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match files.is_empty() {
+        true => Err(hook_failure(&out)),
+        false => Ok(files),
+    }
+}
+
 /// Fast-forwards the branch to its upstream (already fetched). Never merges or rebases, and never
 /// stashes local changes to do it.
 pub(crate) async fn fast_forward(worktree: &Path) -> Result<(), String> {

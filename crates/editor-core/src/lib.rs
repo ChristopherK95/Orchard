@@ -61,7 +61,7 @@ pub use crate::files::{DirEntry, FileMatch, FileWatchConfig, IndexStats, WatchSt
 pub use crate::fonts::FontFamily;
 pub use crate::git_status::{
     BaseChange, BaseChanges, ChangeKind, CommitOutcome, CommitRequest, GitFile, GitOperation,
-    GitStatus, LastCommit, PullOutcome, PushOutcome,
+    GitStatus, LastCommit, MergeOutcome, PullOutcome, PushOutcome,
 };
 pub use crate::merge_conflicts::{merge_conflict_prompt, ConflictedFile, MergeConflicts};
 pub use crate::merged::{MergeState, ReviewRow, WorktreeMerge};

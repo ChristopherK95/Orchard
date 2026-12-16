@@ -174,6 +174,34 @@ pub enum PullOutcome {
     },
 }
 
+/// What merging `origin/<branch>` (a PR's base) into a Worktree's branch did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MergeOutcome {
+    /// Sessions in the Worktree are mid-turn (a merge rewrites files under them): ask first.
+    SessionsWorking { sessions: Vec<String> },
+    /// The branch and its remote have both moved on: pulling would take a merge of its own, so
+    /// nothing was done.
+    Diverged { ahead: u32, behind: u32 },
+    /// Nothing to merge. `pulled`: the commits first fast-forwarded from the branch's upstream (as
+    /// in each outcome below).
+    UpToDate { pulled: u32 },
+    /// Merged, then pushed to `to` (`remote/branch`).
+    Merged {
+        pulled: u32,
+        commits: u32,
+        to: String,
+    },
+    /// Merged, but the push failed or the remote turned it down: `reason` says which.
+    MergedNotPushed {
+        pulled: u32,
+        commits: u32,
+        reason: String,
+    },
+    /// The merge stopped on conflicts in these files and is left in progress.
+    Conflicts { pulled: u32, files: Vec<String> },
+}
+
 /// Parses `git status --porcelain=v2 --branch -z`.
 pub(crate) fn parse(out: &str) -> GitStatus {
     let mut status = GitStatus::default();

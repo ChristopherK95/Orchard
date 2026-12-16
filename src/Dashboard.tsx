@@ -7,14 +7,15 @@
 // doesn't ask GitHub for them.) Each item leads to where it lives (the Workspace view
 // decides how); a PR with failing checks or review feedback can start an Agent session on it, and
 // one CodeRabbit still asks changes of shows how many, and opens them to start one on; one that
-// conflicts with the branch it goes into opens where, to start one resolving it. The
+// conflicts with the branch it goes into opens where, to start one resolving it; one with a Worktree
+// can merge its base branch in from origin and push ("Rebase"). The
 // GitHub sections say when they were last read, and say so inline when `gh` can't be used, while
 // the local ones work as ever.
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
 import { ago } from "./Chat";
 import { CodeRabbitComments } from "./CodeRabbitComments";
 import { MergeConflicts as MergeConflictsDialog } from "./MergeConflicts";
-import type { AttentionReason, Check, CodeRabbitFeedback, MergeConflicts, MergeState, MyPullRequest, PullRequestStage, ReviewRequest, SessionInfo, WorktreeAttention, WorktreeMerge } from "./core";
+import { core, type AttentionReason, type Check, type CodeRabbitFeedback, type MergeConflicts, type MergeState, type MyPullRequest, type PullRequestStage, type ReviewRequest, type SessionInfo, type WorktreeAttention, type WorktreeMerge } from "./core";
 import { attention, cleanUp, reviewRequests } from "./dashboardData";
 import {
   Bell,
@@ -82,6 +83,10 @@ function reasonText(r: AttentionReason): string {
 /** Where a PR's "Start an Agent session" stands: under way, or what went wrong. */
 export type PrStart = { starting: boolean; error: string };
 
+/** Where a PR row's "Rebase" (a merge of its base from origin into its Worktree) stands, and what it
+ *  last said; `working` holds the sessions mid-turn there, while it asks first. */
+export type PrRebase = { busy: boolean; text: string; tone: "ok" | "warn" | "error"; working?: string[] };
+
 /** Why a Worktree can go, as its clean-up row says it. */
 function mergeText(m: MergeState | null): string {
   if (m?.kind === "merged") return `merged into ${m.into}`;
@@ -139,6 +144,40 @@ export function Dashboard(props: {
   const [claudeOf, setClaudeOf] = createSignal<MyPullRequest | null>(null);
   /** The PR whose merge conflicts are shown. */
   const [conflictsOf, setConflictsOf] = createSignal<MyPullRequest | null>(null);
+
+  /** Each PR row's "Rebase", by number (kept here, as each refresh makes the rows anew). */
+  const [rebases, setRebases] = createSignal<Record<number, PrRebase | undefined>>({});
+  const setRebase = (n: number, r: PrRebase) => setRebases((all) => ({ ...all, [n]: r }));
+  const commits = (n: number) => plural(n, "commit");
+  const rebase = async (pr: MyPullRequest, worktree: WorktreeTab, evenIfWorking = false) => {
+    if (rebases()[pr.number]?.busy) return;
+    setRebase(pr.number, { busy: true, text: "", tone: "ok" });
+    try {
+      const outcome = await core.mergeFromOrigin(worktree.path, pr.base, evenIfWorking);
+      if (outcome.kind === "sessionsWorking")
+        setRebase(pr.number, { busy: false, text: `${outcome.sessions.join(", ")} ${outcome.sessions.length === 1 ? "is" : "are"} working there: the merge would change files under ${outcome.sessions.length === 1 ? "it" : "them"}.`, tone: "warn", working: outcome.sessions });
+      else if (outcome.kind === "diverged")
+        setRebase(pr.number, {
+          busy: false,
+          text: `${pr.head} and its remote have diverged (${commits(outcome.ahead)} here, ${commits(outcome.behind)} there), so nothing was merged: pull it in a terminal or ask an Agent first.`,
+          tone: "warn",
+        });
+      else {
+        const pulled = outcome.pulled ? `Pulled ${commits(outcome.pulled)}; ` : "";
+        if (outcome.kind === "upToDate") setRebase(pr.number, { busy: false, text: `${pulled}${pulled ? "a" : "A"}lready up to date with origin/${pr.base}.`, tone: "ok" });
+        else if (outcome.kind === "merged") setRebase(pr.number, { busy: false, text: `${pulled}${pulled ? "m" : "M"}erged ${commits(outcome.commits)} from origin/${pr.base} and pushed to ${outcome.to}.`, tone: "ok" });
+        else if (outcome.kind === "mergedNotPushed") setRebase(pr.number, { busy: false, text: `${pulled}${pulled ? "m" : "M"}erged ${commits(outcome.commits)} from origin/${pr.base}, but not pushed: ${outcome.reason}`, tone: "warn" });
+        else
+          setRebase(pr.number, {
+            busy: false,
+            text: `${pulled}${pulled ? "t" : "T"}he merge stopped on conflicts in ${plural(outcome.files.length, "file")} (${outcome.files.join(", ")}): resolve them in its Worktree, or abort the merge from the Git drawer.`,
+            tone: "warn",
+          });
+      }
+    } catch (e) {
+      setRebase(pr.number, { busy: false, text: String(e), tone: "error" });
+    }
+  };
 
   // Typing goes here once it's shown, not to the composer hidden under it.
   let root!: HTMLElement;
@@ -220,7 +259,7 @@ export function Dashboard(props: {
                       {group.title}
                       <span class="badge">{here().length}</span>
                     </div>
-                    <For each={here()}>{(pr) => <PrRow pr={pr} worktree={worktreeOn(pr.head)} start={props.starts[pr.number]} onOpen={() => props.onPr(pr)} onStartSession={() => props.onStartSession(pr)} onCodeRabbit={() => setCodeRabbitOf(pr)} onClaude={() => setClaudeOf(pr)} onConflicts={() => setConflictsOf(pr)} />}</For>
+                    <For each={here()}>{(pr) => <PrRow pr={pr} worktree={worktreeOn(pr.head)} start={props.starts[pr.number]} rebase={rebases()[pr.number]} onRebase={(evenIfWorking) => { const w = worktreeOn(pr.head); if (w) void rebase(pr, w, evenIfWorking); }} onOpen={() => props.onPr(pr)} onStartSession={() => props.onStartSession(pr)} onCodeRabbit={() => setCodeRabbitOf(pr)} onClaude={() => setClaudeOf(pr)} onConflicts={() => setConflictsOf(pr)} />}</For>
                   </Show>
                 );
               }}
@@ -375,18 +414,19 @@ function Row(props: { colour?: string; title: string; onOpen: () => void; childr
 
 /** One of the user's PRs; one with failing checks or changes requested can start an Agent session on
  *  it, one CodeRabbit still asks changes of opens its comments, and one that conflicts opens where. */
-function PrRow(props: { pr: MyPullRequest; worktree?: WorktreeTab; start?: PrStart; onOpen: () => void; onStartSession: () => void; onCodeRabbit: () => void; onClaude: () => void; onConflicts: () => void }) {
+function PrRow(props: { pr: MyPullRequest; worktree?: WorktreeTab; start?: PrStart; rebase?: PrRebase; onRebase: (evenIfWorking: boolean) => void; onOpen: () => void; onStartSession: () => void; onCodeRabbit: () => void; onClaude: () => void; onConflicts: () => void }) {
   const p = () => props.pr;
   const starting = () => !!props.start?.starting;
   const failed = () => props.start?.error ?? "";
   const canStart = () => p().stage === "checksFailing" || p().stage === "changesRequested";
+  const rebasing = () => !!props.rebase?.busy;
   return (
     <Row
       colour={props.worktree ? worktreeColour(props.worktree.path) : undefined}
       onOpen={props.onOpen}
       title={`#${p().number} ${p().title}`}
       below={
-        <Show when={canStart() || p().codeRabbitComments || p().claudeComments || p().conflicts || failed()}>
+        <Show when={props.worktree || canStart() || p().codeRabbitComments || p().claudeComments || p().conflicts || failed()}>
           <div class="dashboard-row-actions" onClick={(e) => e.stopPropagation()}>
             <Show when={p().codeRabbitComments}>
               <button onClick={() => props.onCodeRabbit()} disabled={starting()} title="What CodeRabbit still asks to change, to start an Agent session on">
@@ -422,8 +462,27 @@ function PrRow(props: { pr: MyPullRequest; worktree?: WorktreeTab; start?: PrSta
                 Start an Agent session
               </button>
             </Show>
+            <Show when={props.worktree}>
+              {(w) => (
+                <button
+                  onClick={() => props.onRebase(!!props.rebase?.working)}
+                  disabled={rebasing()}
+                  title={`Pulls ${p().head}, fetches ${p().base} and merges origin/${p().base} into ${p().head} in its Worktree, ${worktreeLabel(w())} (git merge), then pushes it`}
+                >
+                  <Show when={rebasing()} fallback={<GitMerge />}>
+                    <Loader class="spin" />
+                  </Show>
+                  {props.rebase?.working ? "Rebase anyway" : "Rebase"}
+                </button>
+              )}
+            </Show>
             <Show when={failed()}>
               <p class="error small">{failed()}</p>
+            </Show>
+            <Show when={props.rebase?.text}>
+              <p class="small" classList={{ error: props.rebase!.tone === "error", muted: props.rebase!.tone === "ok", warning: props.rebase!.tone === "warn" }}>
+                {props.rebase!.text}
+              </p>
             </Show>
           </div>
         </Show>

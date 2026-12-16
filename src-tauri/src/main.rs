@@ -992,6 +992,20 @@ async fn git_pull(
         .map_err(|e| e.to_string())
 }
 
+/// Fetches `branch` (a PR's base) from origin and merges `origin/<branch>` into the Worktree's
+/// branch, then pushes it (or asks first while a session there is mid-turn).
+#[tauri::command]
+async fn merge_from_origin(
+    core: State<'_, Core>,
+    worktree: String,
+    branch: String,
+    even_if_working: bool,
+) -> CommandResult<editor_core::MergeOutcome> {
+    core.merge_from_origin(worktree.as_ref(), &branch, even_if_working)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The window got focus: the Worktrees are listed again, and fetched if due (5 minutes at most).
 #[tauri::command]
 async fn window_focused(core: State<'_, Core>) -> CommandResult<()> {
@@ -2026,6 +2040,7 @@ fn main() {
             git_fetch,
             git_push,
             git_pull,
+            merge_from_origin,
             window_focused,
             switch_branch,
             abort_operation,
