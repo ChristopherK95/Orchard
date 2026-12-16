@@ -1804,7 +1804,9 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
           {error()}
         </Banner>
       </Show>
-      <div class="main-row">
+      {/* Under the Dashboard or Board it's not painted: WebKit paints every layer under a repaint,
+          so a hover over the Dashboard would also repaint the transcripts beneath it. */}
+      <div class="main-row" classList={{ "under-overlay": view() !== mainView() }}>
       <Show when={mainView() === "columns"}>
         <Columns
           worktrees={pinnedRow()}
