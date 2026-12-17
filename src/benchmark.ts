@@ -78,3 +78,50 @@ export async function runBenchmark(driver: BenchDriver, first: SessionId) {
   await phase(PHASES.columns);
   await core.benchMark(PHASES.done);
 }
+
+// The responsiveness benchmark's scenario (.scratch/performance/spec.md), run when
+// ORCHARD_BENCH_SCENARIO is "responsiveness". `scripts/bench-responsiveness.mjs` scripts the fake
+// agent's turns to stream long markdown (and edit a file every half second) for longer than a
+// phase lasts, and reads the summary each phase writes to the marker file as a line of JSON.
+
+/** Each phase's settle, then its measured window. */
+const RESPONSIVENESS_SETTLE_MS = 3_000;
+const RESPONSIVENESS_HOLD_MS = 20_000;
+
+export interface ResponsivenessDriver extends BenchDriver {
+  showDashboard(): Promise<void>;
+  /** Closes the Dashboard or Board and shows the Tabs view. */
+  showTabs(): Promise<void>;
+}
+
+export async function runResponsiveness(driver: ResponsivenessDriver, first: SessionId, take: () => object) {
+  const sessions = [first];
+  const worktrees: string[] = [];
+  for (let i = 1; i <= 3; i++) {
+    const worktree = await driver.newWorktree(`bench/stream-${i}`);
+    sessions.push(await driver.newSessionIn(worktree));
+    worktrees.push(worktree);
+  }
+  // Idle Worktrees too, as a repo in use has, for the Dashboard to scan.
+  for (let i = 1; i <= 6; i++) await driver.newWorktree(`bench/idle-${i}`);
+  // Each phase streams into `streaming` (none: idle) while it's measured, and waits for those
+  // turns to finish before the next.
+  const measure = async (phase: string, streaming: SessionId[]) => {
+    const turns = streaming.map((id) => driver.turn(id, "stream a long reply"));
+    await sleep(RESPONSIVENESS_SETTLE_MS);
+    take();
+    await sleep(RESPONSIVENESS_HOLD_MS);
+    await core.benchMark(JSON.stringify({ phase, streaming: streaming.length, ...take() }));
+    await Promise.all(turns);
+  };
+  await driver.show(first);
+  await driver.showTabs();
+  await measure("tabs-idle", []);
+  await measure("tabs-one-streaming", [first]);
+  await driver.showDashboard();
+  await measure("dashboard-idle", []);
+  await measure("dashboard-four-streaming", sessions);
+  await driver.showColumns(worktrees);
+  await measure("columns-four-streaming", sessions);
+  await core.benchMark(PHASES.done);
+}

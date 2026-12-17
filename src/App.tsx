@@ -21,7 +21,8 @@ import {
   type WorkspaceInfo,
   type WorktreeInfo,
 } from "./core";
-import { type BenchDriver, runBenchmark } from "./benchmark";
+import { type ResponsivenessDriver, runBenchmark, runResponsiveness } from "./benchmark";
+import { startPerf, takePerf } from "./perf";
 import { answerByKey } from "./PermissionCard";
 import { NewWorktreeDialog } from "./NewWorktreeDialog";
 import { RemoveWorktreeDialog } from "./RemoveWorktreeDialog";
@@ -593,6 +594,9 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
     );
   const [settings, setSettings] = createSignal<LoadedSettings | null>(null);
   createEffect(() => settings() && applyAppearance(settings()!.settings.appearance));
+  // A dev build logs each long frame with what was on screen (see perf.ts).
+  if (import.meta.env.DEV)
+    startPerf({ logHitches: true, describe: () => ({ view: view(), working: order().filter((id) => sessions[id]?.state === "working").length }) });
   /** The Agents' memory against the limit setting, polled as often as the core checks it. */
   const [memory, setMemory] = createSignal<MemoryUsage | null>(null);
   onMount(() => {
@@ -850,7 +854,7 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
 
   // Benchmark turns in flight: finished once that session has been Working and is Idle again.
   const turnWaiters = new Map<SessionId, { sawWorking: boolean; resolve: () => void; reject: (e: Error) => void }>();
-  const benchDriver: BenchDriver = {
+  const benchDriver: ResponsivenessDriver = {
     newSession: async () => {
       const id = await newSession();
       if (id === undefined) throw new Error(error());
@@ -875,6 +879,11 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
       chooseView("columns");
       await new Promise((resolve) => setTimeout(resolve, 1500)); // (each column shown and streaming)
     },
+    showDashboard: async () => {
+      setDashboardOpen(true);
+      await new Promise((resolve) => setTimeout(resolve, 1500)); // (its first fetches done)
+    },
+    showTabs: async () => chooseView("tabs"),
     turn: (id, text) =>
       new Promise((resolve, reject) => {
         turnWaiters.set(id, { sawWorking: false, resolve, reject });
@@ -1170,7 +1179,14 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
       return void show(restored.find((s) => s.id === last)?.id ?? restored[0].id, { quiet: true });
     }
     const first = await newSession(undefined, { quiet: true });
-    if (first !== undefined && (await core.benchMode())) void runBenchmark(benchDriver, first).catch((err) => setError(`Benchmark failed: ${err}`));
+    if (first === undefined) return;
+    const scenario = await core.benchScenario();
+    const failed = (err: unknown) => setError(`Benchmark failed: ${err}`);
+    if (scenario === "memory") void runBenchmark(benchDriver, first).catch(failed);
+    else if (scenario === "responsiveness") {
+      startPerf({ logHitches: false });
+      void runResponsiveness(benchDriver, first, takePerf).catch(failed);
+    }
   });
 
   /** Alt+←/→ move focus between columns; Alt+↑/↓ show the previous / next session of the focused
