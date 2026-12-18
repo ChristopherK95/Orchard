@@ -543,7 +543,8 @@ pub(crate) fn apply(current: &LoadedSettings, read: Read) -> LoadedSettings {
 /// How long saves are gathered before the file is re-read (editors often write in several steps).
 const SETTLE: Duration = Duration::from_millis(100);
 
-/// Watches the settings file's folder and calls `reload` after each burst of changes to the file.
+/// Watches the folder of the file at `path` (the settings file, or the Reminders') and calls `reload`
+/// after each burst of changes to the file.
 /// Runs on its own thread (no async runtime needed); dropping the returned watcher stops it.
 pub(crate) fn watch(
     path: &Path,

@@ -27,6 +27,7 @@ mod permissions;
 mod prerequisites;
 mod process;
 mod pull_request;
+mod reminders;
 mod remove_worktree;
 mod session;
 mod session_log;
@@ -75,6 +76,7 @@ pub use crate::pull_request::{
     PullRequestState, PushToPullRequestOutcome, Review, ReviewCommit, ReviewFile, Reviewer,
     ReviewerState, SubmittedReview, Team,
 };
+pub use crate::reminders::{serve_reminders_mcp, Reminder, REMINDERS_MCP_ARG};
 pub use crate::remove_worktree::{CommitSummary, RemovalCheck, RemoveWorktree, RemovedWorktree};
 pub use crate::session::{
     DiffLine, DiffLineKind, PermissionMode, PermissionOption, PermissionOptionKind,

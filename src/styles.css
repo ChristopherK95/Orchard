@@ -1194,6 +1194,27 @@ button.review-badge:hover:not(:disabled) { background: color-mix(in srgb, var(--
 .dashboard-row-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 0 8px; cursor: default; }
 .dashboard-row-actions button { min-height: 26px; padding: 0 10px; gap: 6px; font-size: 12.5px; font-weight: 400; }
 .dashboard-row-actions p { margin: 0; }
+/* The Reminders: a row each, ticked off in place; the remove button shows on hover. */
+.reminder-add { display: flex; gap: 8px; }
+.reminder-add input { flex: 1; min-width: 0; }
+.reminder-add button { gap: 6px; }
+.reminder-row { display: flex; align-items: center; gap: 8px; min-height: 36px; padding-left: 19px; cursor: default; }
+.reminder-row .reminder-tick { flex: none; min-height: 24px; width: 24px; padding: 0; }
+.reminder-row .reminder-tick .lucide { width: 14px; height: 14px; }
+.reminder-row.done .reminder-tick .lucide { color: var(--ok); }
+.reminder-text { flex: 1; min-width: 0; padding: 8px 0; color: var(--fg-1); overflow-wrap: anywhere; }
+.reminder-row.done .reminder-text { color: var(--fg-3); text-decoration: line-through; }
+.reminder-row .dashboard-row-meta { flex: none; display: inline-flex; align-items: center; max-width: 45%; }
+.reminder-row .dashboard-row-meta .link { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.reminder-row .dashboard-row-meta .lucide { width: 12px; height: 12px; }
+.reminder-row .reminder-hover { flex: none; min-height: 24px; width: 24px; padding: 0; visibility: hidden; }
+.reminder-row:hover .reminder-hover, .reminder-row:focus-within .reminder-hover { visibility: visible; }
+.reminder-row .reminder-due { color: var(--fg-2); }
+.reminder-row .reminder-due.overdue { color: var(--needs-text); }
+.reminder-add select, .reminder-due-edit select { flex: none; width: auto; }
+.reminder-add input[type="datetime-local"], .reminder-due-edit input { flex: none; width: auto; }
+.reminder-due-edit { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; }
+.reminder-due-edit select, .reminder-due-edit input, .reminder-due-edit button:not(.icon) { height: 28px; min-height: 28px; font-size: 12px; }
 /* CodeRabbit's open comments on a PR: a card each, chosen with its box, opened out by its title.
    Its severity is a coloured pill, its file name stands out from its folder, its other labels are quiet. */
 .modal.code-rabbit { width: min(820px, 100%); }

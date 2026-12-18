@@ -1,7 +1,8 @@
 // The Dashboard (ticket 43): the live status wall of the user's own work in the Workspace, and the
 // view a Workspace opens on. Fixed sections in this order: the Agent sessions that need the user,
-// reviews requested from them, their open PRs by stage, Worktrees that need attention, Worktrees
-// ready to clean up, how many sessions are Working and Idle. The layout follows the window's width:
+// reviews requested from them, their open PRs by stage, their Reminders (added here or by an Agent
+// session; one with a time notifies them then), Worktrees that need attention, Worktrees ready to clean up, how many sessions are
+// Working and Idle. The layout follows the window's width:
 // one column when narrow, and on a wide one the sessions, reviews and PRs beside the Worktrees. (The
 // statistics of the user's work are a page of their own, Statistics.tsx, so opening the Dashboard
 // doesn't ask GitHub for them.) Each item leads to where it lives (the Workspace view
@@ -15,12 +16,13 @@ import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js"
 import { ago } from "./Chat";
 import { CodeRabbitComments } from "./CodeRabbitComments";
 import { MergeConflicts as MergeConflictsDialog } from "./MergeConflicts";
-import { core, type AttentionReason, type Check, type CodeRabbitFeedback, type MergeConflicts, type MergeState, type MyPullRequest, type PullRequestStage, type ReviewRequest, type SessionInfo, type WorktreeAttention, type WorktreeMerge } from "./core";
+import { core, type AttentionReason, type Check, type Reminder, type CodeRabbitFeedback, type MergeConflicts, type MergeState, type MyPullRequest, type PullRequestStage, type ReviewRequest, type SessionInfo, type WorktreeAttention, type WorktreeMerge } from "./core";
 import { attention, cleanUp, reviewRequests } from "./dashboardData";
 import {
   Bell,
   Bot,
   ChevronRight,
+  Circle,
   CircleCheck,
   CircleX,
   Clock,
@@ -29,12 +31,15 @@ import {
   GitMerge,
   GitPullRequestArrow,
   GitPullRequestDraft,
+  ListTodo,
   Loader,
   MessageSquare,
+  Plus,
   MessageSquareCode,
   RefreshCw,
   Sparkles,
   TriangleAlert,
+  X,
 } from "./icons";
 import { myPrs } from "./PrBoard";
 import { withCountdown } from "./rateLimit";
@@ -268,6 +273,8 @@ export function Dashboard(props: {
 
         </div>
         <div class="dashboard-column dashboard-local-column">
+          <Reminders label={(path) => label(path, null)} since={(at) => since(at)} now={now} onWorktree={props.onWorktree} />
+
           <Section icon={<GitBranch />} title="Worktrees that need attention" count={attention.list().length} empty="No Worktrees need attention" error={attention.error()}>
             <For each={attention.list()}>
               {(w: WorktreeAttention) => (
@@ -323,6 +330,216 @@ export function Dashboard(props: {
   );
 }
 
+/** When a reminder is due, as chosen: none, a few common times from now, or one picked. */
+type DueChoice = "" | "15m" | "1h" | "3h" | "tomorrow" | "custom";
+const DUE_PRESETS: { value: DueChoice; label: string }[] = [
+  { value: "15m", label: "In 15 min" },
+  { value: "1h", label: "In 1 hour" },
+  { value: "3h", label: "In 3 hours" },
+  { value: "tomorrow", label: "Tomorrow 9:00" },
+];
+
+/** The time a choice means now (ms since the epoch); null for none, or a picked time that isn't one. */
+function dueOf(choice: DueChoice, picked: string): number | null {
+  const now = Date.now();
+  switch (choice) {
+    case "":
+      return null;
+    case "15m":
+      return now + 15 * 60_000;
+    case "1h":
+      return now + 60 * 60_000;
+    case "3h":
+      return now + 3 * 60 * 60_000;
+    case "tomorrow": {
+      const d = new Date(now);
+      d.setDate(d.getDate() + 1);
+      d.setHours(9, 0, 0, 0);
+      return d.getTime();
+    }
+    case "custom": {
+      const at = new Date(picked).getTime();
+      return Number.isNaN(at) ? null : at;
+    }
+  }
+}
+
+/** `ms` as a `datetime-local` input's value (local time, to the minute). */
+function localInput(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** When a reminder is due, as its row says it: "in 40 min", "overdue 5 min", "Fri 09:00". */
+function dueText(due: number, now: number): string {
+  const minutes = Math.round((due - now) / 60_000);
+  const span = (m: number) => (m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`);
+  if (minutes < 0) return `overdue ${span(-minutes)}`;
+  if (minutes < 12 * 60) return `in ${span(minutes)}`;
+  const far = minutes > 6 * 24 * 60;
+  return new Date(due).toLocaleString([], far ? { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/** Chooses when a reminder is due: `none` names the first option (no time, or keep it as it is). */
+function DueSelect(props: { choice: DueChoice; picked: string; none: string; onChoice: (c: DueChoice) => void; onPicked: (p: string) => void }) {
+  return (
+    <>
+      <select
+        value={props.choice}
+        onChange={(e) => {
+          const choice = e.currentTarget.value as DueChoice;
+          if (choice === "custom" && !props.picked) props.onPicked(localInput(Date.now() + 60 * 60_000));
+          props.onChoice(choice);
+        }}
+        title="When to notify you"
+        aria-label="When to notify you"
+      >
+        <option value="">{props.none}</option>
+        <For each={DUE_PRESETS}>{(p) => <option value={p.value}>{p.label}</option>}</For>
+        <option value="custom">Pick a time…</option>
+      </select>
+      <Show when={props.choice === "custom"}>
+        <input type="datetime-local" value={props.picked} onInput={(e) => props.onPicked(e.currentTarget.value)} aria-label="The time to notify you" />
+      </Show>
+    </>
+  );
+}
+
+/** Changing a reminder's time in its row: a common time applies at once, a picked one with Set. */
+function DueEditor(props: { reminder: Reminder; onSet: (due: number | null) => void; onCancel: () => void }) {
+  const [choice, setChoice] = createSignal<DueChoice>(props.reminder.due ? "custom" : "");
+  const [picked, setPicked] = createSignal(props.reminder.due ? localInput(props.reminder.due) : "");
+  const choose = (c: DueChoice) => {
+    setChoice(c);
+    if (c !== "custom") props.onSet(dueOf(c, ""));
+  };
+  return (
+    <span class="reminder-due-edit" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), props.onCancel())}>
+      <DueSelect choice={choice()} picked={picked()} none="No time" onChoice={choose} onPicked={setPicked} />
+      <Show when={choice() === "custom"}>
+        <button onClick={() => props.onSet(dueOf("custom", picked()))} disabled={dueOf("custom", picked()) === null}>
+          Set
+        </button>
+      </Show>
+      <button class="ghost icon" onClick={() => props.onCancel()} title="Keep the time as it is" aria-label="Cancel">
+        <X />
+      </button>
+    </span>
+  );
+}
+
+/** The Workspace's Reminders: added here or by an Agent session (through the editor's MCP server),
+ *  ticked off, removed, and the ticked-off ones cleared. One with a time notifies the user then (the
+ *  core says when); one an Agent added names its Worktree, which leads there. */
+function Reminders(props: { label: (path: string) => string; since: (at: number) => string; now: () => number; onWorktree: (path: string) => void }) {
+  const [list, setList] = createSignal<Reminder[]>([]);
+  const [error, setError] = createSignal("");
+  const [text, setText] = createSignal("");
+  const [choice, setChoice] = createSignal<DueChoice>("");
+  const [picked, setPicked] = createSignal("");
+  /** The reminder whose time is being changed. */
+  const [editing, setEditing] = createSignal<number | null>(null);
+  const open = () => list().filter((r) => !r.done);
+  const done = () => list().filter((r) => r.done);
+  const unlisten = core.onEvent((e) => e.kind === "remindersChanged" && setList(e.reminders));
+  onCleanup(() => void unlisten.then((stop) => stop()));
+  void core.reminders().then(setList, (e) => setError(String(e)));
+  // The list itself comes back as an event.
+  const run = (change: Promise<unknown>) => change.then(() => setError(""), (e) => setError(String(e)));
+  const add = (e: SubmitEvent) => {
+    e.preventDefault();
+    if (!text().trim()) return;
+    const due = dueOf(choice(), picked());
+    if (choice() === "custom" && due === null) return void setError("Pick a time to be reminded at, or choose No time.");
+    void run(
+      core.addReminder(text(), due).then(() => {
+        setText("");
+        setChoice("");
+      }),
+    );
+  };
+  const setDue = (r: Reminder, due: number | null) => {
+    setEditing(null);
+    void run(core.setReminderDue(r.id, due));
+  };
+  const item = (r: Reminder) => (
+    <div class="dashboard-row reminder-row" classList={{ done: r.done }} style={{ "--c": r.worktree ? worktreeColour(r.worktree) : "var(--line-strong)" }}>
+      <button class="ghost icon reminder-tick" onClick={() => void run(core.setReminderDone(r.id, !r.done))} title={r.done ? "Not done after all" : "Done"} aria-label={r.done ? "Mark as not done" : "Mark as done"}>
+        <Show when={r.done} fallback={<Circle />}>
+          <CircleCheck />
+        </Show>
+      </button>
+      <span class="reminder-text">{r.text}</span>
+      <Show
+        when={editing() === r.id}
+        fallback={
+          <span class="dashboard-row-meta">
+            <Show when={r.due && !r.done}>
+              <button class="link reminder-due" classList={{ overdue: r.due! <= props.now() }} onClick={() => setEditing(r.id)} title={`Notifies you ${new Date(r.due!).toLocaleString()}: change the time`}>
+                <Clock />
+                {dueText(r.due!, props.now())}
+              </button>
+              {" · "}
+            </Show>
+            <Show when={r.worktree}>
+              {(w) => (
+                <>
+                  <button class="link" onClick={() => props.onWorktree(w())} title={`Added by an Agent session in ${w()}: switch to it`}>
+                    <Bot />
+                    {props.label(w())}
+                  </button>
+                  {" · "}
+                </>
+              )}
+            </Show>
+            {props.since(r.created)}
+          </span>
+        }
+      >
+        <DueEditor reminder={r} onSet={(due) => setDue(r, due)} onCancel={() => setEditing(null)} />
+      </Show>
+      <Show when={!r.done && !r.due && editing() !== r.id}>
+        <button class="ghost icon reminder-hover" onClick={() => setEditing(r.id)} title="Notify me at a time" aria-label="Give the reminder a time">
+          <Clock />
+        </button>
+      </Show>
+      <button class="ghost icon reminder-hover" onClick={() => void run(core.removeReminder(r.id))} title="Remove" aria-label="Remove the reminder">
+        <X />
+      </button>
+    </div>
+  );
+  return (
+    <Section
+      icon={<ListTodo />}
+      title="Reminders"
+      count={open().length}
+      always
+      error={error()}
+      action={
+        <Show when={done().length}>
+          <button class="link" onClick={() => void run(core.clearDoneReminders())} title="Remove the reminders ticked off">
+            Clear done ({done().length})
+          </button>
+        </Show>
+      }
+    >
+      <form class="reminder-add" onSubmit={add}>
+        <input value={text()} onInput={(e) => setText(e.currentTarget.value)} placeholder="Remind me to…" aria-label="New reminder" />
+        <DueSelect choice={choice()} picked={picked()} none="No time" onChoice={setChoice} onPicked={setPicked} />
+        <button type="submit" disabled={!text().trim()} title="Add it to the list (Enter)">
+          <Plus />
+          Add
+        </button>
+      </form>
+      <Show when={list().length} fallback={<p class="dashboard-line muted">No reminders. Agent sessions can add some too: ask Claude to remind you of something.</p>}>
+        <For each={open()}>{item}</For>
+        <For each={done()}>{item}</For>
+      </Show>
+    </Section>
+  );
+}
+
 /** A section: its head (and, for a GitHub one, when it was read and a refresh button), then its
  *  items, or a single line when it has none. */
 function Section(props: {
@@ -336,6 +553,8 @@ function Section(props: {
   github?: { refreshed: string; loading: boolean; error: string; onRefresh: () => void };
   /** The head opens somewhere too. */
   onHead?: () => void;
+  /** Its items show even when there are none (they include a way to add one). */
+  always?: boolean;
   action?: JSX.Element;
   children: JSX.Element;
 }) {
@@ -375,7 +594,7 @@ function Section(props: {
         <p class="error small dashboard-error">{error()}</p>
       </Show>
       <Show
-        when={props.count === undefined || props.count > 0}
+        when={props.always || props.count === undefined || props.count > 0}
         fallback={
           <Show when={!error()}>
             <p class="dashboard-line muted">
