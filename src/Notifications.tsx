@@ -1,5 +1,5 @@
 // The sticky Notifications (ticket 50): a stack of cards at the bottom right for the sessions out of
-// sight, newest at the bottom. They stay until closed, until their session is opened, or until the
+// sight and the Reminders come due or added by an Agent, newest at the bottom. They stay until closed, until their session is opened, or until the
 // Worktree switcher is opened (App.tsx clears them); nothing clears them by time.
 import { createEffect, createSignal, For, onCleanup, untrack } from "solid-js";
 import { GitBranch, X } from "./icons";
@@ -11,10 +11,12 @@ const EVENT_TEXT: Record<NotificationEvent, string> = {
   finished: "Finished",
   exited: "Exited unexpectedly",
   setupFailed: "Worktree setup failed",
+  reminderDue: "Reminder",
+  reminderAdded: "Reminder added",
 };
 
 /** The state badge each event wears. */
-const BADGE: Record<NotificationEvent, string> = { needsYou: "needsYou", finished: "idle", exited: "exited", setupFailed: "exited" };
+const BADGE: Record<NotificationEvent, string> = { needsYou: "needsYou", finished: "idle", exited: "exited", setupFailed: "exited", reminderDue: "needsYou", reminderAdded: "idle" };
 
 /** A card on screen; `leaving` while its fade plays (it's already gone from the list). */
 interface Row {
@@ -32,7 +34,8 @@ export function Notifications(props: {
   notifications: Notification[];
   /** The Worktree's full name (its branch), for the card. */
   worktreeName: (path: string) => string;
-  /** Clicking a card: goes to its session (or its Worktree, for a failed setup). */
+  /** Clicking a card: goes to its session (or its Worktree, for a failed setup; the Dashboard, for a
+   *  reminder). */
   onOpen: (n: Notification) => void;
   onClose: (key: string) => void;
 }) {
@@ -100,7 +103,7 @@ export function Notifications(props: {
       <For each={rows()}>
         {(row) => (
           <div class="notification-slot" classList={{ leaving: row.leaving }} onAnimationEnd={(e) => row.leaving && e.target === e.currentTarget && gone(row)}>
-            <div class="notification" classList={{ "needs-you": row.n.event === "needsYou" }} style={{ "--c": worktreeColour(row.n.worktree) }}>
+            <div class="notification" classList={{ "needs-you": row.n.event === "needsYou" || row.n.event === "reminderDue" }} style={{ "--c": worktreeColour(row.n.worktree) }}>
               <button class="notification-main" disabled={row.leaving} onClick={() => props.onOpen(row.n)} title="Go to it">
                 <span class="notification-worktree">
                   <GitBranch class="wt-glyph" />

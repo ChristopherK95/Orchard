@@ -8,10 +8,11 @@ use editor_core::{
     check_prerequisites, AdapterCommand, Attachment, BranchList, ClaudeAccount, Core, CoreConfig,
     CoreError, CreatedWorktree, Definition, DirEntry, FileMatch, FontFamily, LoadedSettings,
     MissingPrerequisite, NewWorktree, NodeInstall, OpenedFile, OtherConversation, PermissionMode,
-    PoppedOutFile, QueuedPrompt, RecentSession, RecentWorkspace, RemovalCheck, RemoveWorktree,
-    RemovedWorktree, RepoSettings, SaveOver, SessionId, SessionInfo, SessionUsage, SettingChange,
-    SetupInfo, SlashCommand, TerminalId, TerminalInfo, TerminalOutput, TerminalStream, Tools,
-    TranscriptDelta, TranscriptPage, WorkspaceInfo, WorktreeInfo, WorktreeMerge,
+    PoppedOutFile, QueuedPrompt, RecentSession, RecentWorkspace, Reminder, RemovalCheck,
+    RemoveWorktree, RemovedWorktree, RepoSettings, SaveOver, SessionId, SessionInfo, SessionUsage,
+    SettingChange, SetupInfo, SlashCommand, TerminalId, TerminalInfo, TerminalOutput,
+    TerminalStream, Tools, TranscriptDelta, TranscriptPage, WorkspaceInfo, WorktreeInfo,
+    WorktreeMerge,
 };
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -1717,7 +1718,13 @@ fn bench_mark(phase: String) -> CommandResult<()> {
 /// Shows an OS notification about a session; clicking it opens that session's Tab.
 #[tauri::command]
 fn notify_session(app: AppHandle, session_id: SessionId, title: String, body: String) {
-    notifications::notify(app, session_id, title, body);
+    notifications::notify(app, notifications::Opens::Session(session_id), title, body);
+}
+
+/// An OS notification for a reminder that's due; clicking it opens the Dashboard.
+#[tauri::command]
+fn notify_reminder(app: AppHandle, title: String, body: String) {
+    notifications::notify(app, notifications::Opens::Dashboard, title, body);
 }
 
 #[tauri::command]
@@ -1869,6 +1876,41 @@ async fn close_terminal(core: State<'_, Core>, id: TerminalId) -> CommandResult<
     Ok(())
 }
 
+/// The open Workspace's Reminders, oldest first.
+#[tauri::command]
+fn reminders(core: State<'_, Core>) -> CommandResult<Vec<Reminder>> {
+    core.reminders().map_err(|e| e.to_string())
+}
+
+/// `due`: when to notify, in ms since the Unix epoch.
+#[tauri::command]
+fn add_reminder(core: State<'_, Core>, text: String, due: Option<u64>) -> CommandResult<Reminder> {
+    core.add_reminder(&text, due).map_err(|e| e.to_string())
+}
+
+/// Sets the time a reminder is due (`None` takes it away).
+#[tauri::command]
+fn set_reminder_due(core: State<'_, Core>, id: u64, due: Option<u64>) -> CommandResult<()> {
+    core.set_reminder_due(id, due).map_err(|e| e.to_string())
+}
+
+/// Ticks a reminder off, or back on.
+#[tauri::command]
+fn set_reminder_done(core: State<'_, Core>, id: u64, done: bool) -> CommandResult<()> {
+    core.set_reminder_done(id, done).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_reminder(core: State<'_, Core>, id: u64) -> CommandResult<()> {
+    core.remove_reminder(id).map_err(|e| e.to_string())
+}
+
+/// Removes the reminders ticked off.
+#[tauri::command]
+fn clear_done_reminders(core: State<'_, Core>) -> CommandResult<()> {
+    core.clear_done_reminders().map_err(|e| e.to_string())
+}
+
 /// The identifier the app had as Agent Editor, which names its old config and data folders.
 const OLD_IDENTIFIER: &str = "dev.agent-editor.app";
 
@@ -1884,6 +1926,16 @@ fn adopt_old_dir(dir: Option<std::path::PathBuf>) {
 }
 
 fn main() {
+    // Each Agent session's Claude Code starts this executable again as the Reminders' MCP server.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(editor_core::REMINDERS_MCP_ARG) {
+        let stdin = std::io::stdin().lock();
+        if let Err(err) = editor_core::serve_reminders_mcp(args, stdin, std::io::stdout()) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1930,6 +1982,19 @@ fn main() {
                     .ok()
                     .filter(|_| !bench_mode())
                     .map(|dir| dir.join("sent-images")),
+                // And the Reminders, which each Agent session can add to through this executable
+                // started as their MCP server.
+                reminders_path: app
+                    .path()
+                    .app_data_dir()
+                    .ok()
+                    .filter(|_| !bench_mode())
+                    .map(|dir| dir.join("reminders.json")),
+                reminders_server: std::env::current_exe().ok().map(|exe| AdapterCommand {
+                    program: exe,
+                    args: vec![editor_core::REMINDERS_MCP_ARG.into()],
+                    env: vec![],
+                }),
                 ..CoreConfig::new(adapter_command(app.path().app_data_dir().ok().as_deref()))
             });
             let mut events = core.subscribe();
@@ -2111,7 +2176,14 @@ fn main() {
             hide_terminal,
             run_action,
             restart_terminal,
-            close_terminal
+            close_terminal,
+            reminders,
+            add_reminder,
+            set_reminder_due,
+            set_reminder_done,
+            notify_reminder,
+            remove_reminder,
+            clear_done_reminders
         ])
         .run(tauri::generate_context!())
         .expect("error while running the editor");

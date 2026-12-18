@@ -47,6 +47,7 @@ use crate::pull_request::{
     PullRequestDetails, PullRequestOutcome, PullRequestProgress, PullRequestRequest,
     PushToPullRequestOutcome, Review, ReviewCommit, ReviewFile,
 };
+use crate::reminders::{self, Reminder};
 use crate::remove_worktree::{self, RemovalCheck, RemoveWorktree, RemovedWorktree};
 use crate::session::{
     PermissionMode, PermissionOutcome, SessionId, SessionInfo, SessionState, Transcript,
@@ -344,6 +345,11 @@ pub struct CoreConfig {
     /// Where copies of the images sent in prompts are kept, so the transcript can show them;
     /// `None` keeps none (only their names are shown).
     pub sent_images_path: Option<PathBuf>,
+    /// Where the Workspaces' Reminders are kept; `None` keeps none.
+    pub reminders_path: Option<PathBuf>,
+    /// The command that runs the Reminders' MCP server (`serve_reminders_mcp`), which each Agent
+    /// session is given so the Agent can add reminders; `None` gives them none.
+    pub reminders_server: Option<AdapterCommand>,
 }
 
 impl CoreConfig {
@@ -359,9 +365,14 @@ impl CoreConfig {
             gh: None,
             session_log_path: None,
             sent_images_path: None,
+            reminders_path: None,
+            reminders_server: None,
         }
     }
 }
+
+/// The longest the reminder timer waits before looking at the clock again.
+const REMINDER_CHECK: Duration = Duration::from_secs(60);
 
 /// How often the memory monitor checks the Agents' memory and Idle times.
 const MONITOR_INTERVAL: Duration = Duration::from_secs(10);
@@ -515,6 +526,12 @@ pub enum CoreError {
     UnknownPermissionOption(String),
     #[error("the editor has no settings file")]
     NoSettingsFile,
+    #[error("this editor keeps no reminders")]
+    NoRemindersFile,
+    #[error("{0}")]
+    Reminders(String),
+    #[error("there's no such reminder")]
+    UnknownReminder,
     #[error("couldn't write the settings file: {0}")]
     SettingsWrite(String),
     #[error("this Worktree's setup is still running")]
@@ -595,6 +612,19 @@ pub const RECENT_WORKSPACES: usize = 20;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CoreEvent {
+    /// The open Workspace's Reminders changed (by the user, or an Agent through the MCP server):
+    /// all of them, oldest first.
+    RemindersChanged {
+        reminders: Vec<Reminder>,
+    },
+    /// A reminder's time has come (or came while the editor was closed): notify the user, once.
+    ReminderDue {
+        reminder: Reminder,
+    },
+    /// An Agent session added a reminder to the open Workspace's list.
+    ReminderAdded {
+        reminder: Reminder,
+    },
     SessionCreated {
         session: SessionInfo,
     },
@@ -849,6 +879,15 @@ struct Inner {
     next_terminal: AtomicU64,
     /// Where each Agent session's start, state changes and close are recorded.
     session_log: Option<Arc<SessionLog>>,
+    /// Re-reads the reminders file when it changes (an Agent added one); dropping it stops it.
+    reminders_watch: Mutex<Option<notify::RecommendedWatcher>>,
+    /// The Workspace whose Reminders were last announced, and what they were (so a change of the
+    /// file that isn't one of theirs announces nothing).
+    shown_reminders: Mutex<Option<(PathBuf, Vec<Reminder>)>>,
+    /// Wakes the task that notifies of due reminders, to look again (the reminders changed).
+    reminders_changed: Arc<tokio::sync::Notify>,
+    /// That task runs once a Workspace is open.
+    reminders_timing: AtomicBool,
 }
 
 #[derive(Default)]
@@ -1141,6 +1180,10 @@ impl Core {
             terminals: Mutex::default(),
             next_terminal: AtomicU64::new(0),
             session_log,
+            reminders_watch: Mutex::new(None),
+            shown_reminders: Mutex::new(None),
+            reminders_changed: Arc::default(),
+            reminders_timing: AtomicBool::new(false),
         });
         if let Some(path) = &inner.config.settings_path {
             let weak = Arc::downgrade(&inner);
@@ -1161,7 +1204,80 @@ impl Core {
             // A save between the first read and the watch starting would otherwise be missed.
             inner.reload_settings();
         }
+        if let Some(path) = &inner.config.reminders_path {
+            let weak = Arc::downgrade(&inner);
+            let watch = settings::watch(path, move || match weak.upgrade() {
+                Some(inner) => {
+                    inner.reload_reminders();
+                    true
+                }
+                None => false,
+            });
+            if watch.is_none() {
+                eprintln!(
+                    "can't watch {}: reminders an Agent adds show after a restart",
+                    path.display()
+                );
+            }
+            *inner.reminders_watch.lock().expect("reminders watch lock") = watch;
+        }
         Self { inner }
+    }
+
+    /// The open Workspace's Reminders, oldest first.
+    pub fn reminders(&self) -> Result<Vec<Reminder>, CoreError> {
+        let workspace = self.workspace()?;
+        let Some(store) = self.inner.reminders_store() else {
+            return Ok(vec![]);
+        };
+        store.list(&workspace.root).map_err(CoreError::Reminders)
+    }
+
+    /// Adds a reminder to the open Workspace's list, as the user, to notify them at `due` (ms since
+    /// the Unix epoch) if given.
+    pub fn add_reminder(&self, text: &str, due: Option<u64>) -> Result<Reminder, CoreError> {
+        self.change_reminders(|store, root| store.add(root, text, due, None, unix_millis()))
+    }
+
+    /// Sets the time the reminder is due (to notify about afresh), or takes it away.
+    pub fn set_reminder_due(&self, id: u64, due: Option<u64>) -> Result<(), CoreError> {
+        self.change_reminders(|store, root| store.set_due(root, id, due))?
+            .then_some(())
+            .ok_or(CoreError::UnknownReminder)
+    }
+
+    /// Ticks the reminder off, or back on.
+    pub fn set_reminder_done(&self, id: u64, done: bool) -> Result<(), CoreError> {
+        self.change_reminders(|store, root| store.set_done(root, id, done))?
+            .then_some(())
+            .ok_or(CoreError::UnknownReminder)
+    }
+
+    pub fn remove_reminder(&self, id: u64) -> Result<(), CoreError> {
+        self.change_reminders(|store, root| store.remove(root, id))?
+            .then_some(())
+            .ok_or(CoreError::UnknownReminder)
+    }
+
+    /// Removes the reminders ticked off.
+    pub fn clear_done_reminders(&self) -> Result<(), CoreError> {
+        self.change_reminders(|store, root| store.clear_done(root))
+    }
+
+    /// Changes the open Workspace's Reminders and announces them straight away (the file watch
+    /// would too, a moment later).
+    fn change_reminders<T>(
+        &self,
+        f: impl FnOnce(&reminders::Store, &Path) -> Result<T, String>,
+    ) -> Result<T, CoreError> {
+        let workspace = self.workspace()?;
+        let store = self
+            .inner
+            .reminders_store()
+            .ok_or(CoreError::NoRemindersFile)?;
+        let out = f(&store, &workspace.root).map_err(CoreError::Reminders)?;
+        self.inner.reload_reminders();
+        Ok(out)
     }
 
     /// The settings in force, and the settings file's error if it doesn't parse.
@@ -1574,6 +1690,8 @@ impl Core {
             state.opened = Some(unix_millis());
         }
         self.inner.restore(&workspace.root);
+        self.inner.reload_reminders();
+        self.start_reminder_timer();
         // (So it heads the Recent Workspaces even if no Tab is ever opened in it.)
         self.inner.persist();
         self.inner.watch_worktrees(&workspace.root).await;
@@ -1783,6 +1901,35 @@ impl Core {
     }
 
     /// Checks the Agents' memory and Idle times every `MONITOR_INTERVAL` from now on.
+    /// Starts the task that notifies of reminders as they come due: it sleeps until the next one
+    /// (or until the reminders change), and looks at least every minute, as the computer may have
+    /// slept through the time.
+    fn start_reminder_timer(&self) {
+        if self.inner.config.reminders_path.is_none()
+            || self.inner.reminders_timing.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        let changed = self.inner.reminders_changed.clone();
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else {
+                    return; // the core is gone
+                };
+                let next = inner.notify_due_reminders();
+                drop(inner);
+                let wait = next.map_or(REMINDER_CHECK, |due| {
+                    Duration::from_millis(due.saturating_sub(unix_millis())).min(REMINDER_CHECK)
+                });
+                tokio::select! {
+                    () = changed.notified() => {}
+                    () = tokio::time::sleep(wait) => {}
+                }
+            }
+        });
+    }
+
     fn start_monitor(&self) {
         if self.inner.monitoring.swap(true, Ordering::SeqCst) {
             return;
@@ -2909,7 +3056,10 @@ impl Core {
         }
         let connection = self.adapter().await?;
         let created = connection
-            .request("session/new", json!({ "cwd": root, "mcpServers": [] }))
+            .request(
+                "session/new",
+                json!({ "cwd": root, "mcpServers": self.inner.mcp_servers(&root) }),
+            )
             .await?;
         let acp_id = created["sessionId"].as_str().unwrap_or_default().to_owned();
         // Every Tab starts in the default mode from the settings (Ask for edits unless changed),
@@ -7090,7 +7240,11 @@ impl Inner {
             None => self.connect_as(session.claude_config_dir.clone()).await?,
         };
         let loaded = session.control.lock().expect("control lock").loaded;
-        let params = json!({ "sessionId": session.acp_id, "cwd": cwd, "mcpServers": [] });
+        let params = json!({
+            "sessionId": session.acp_id,
+            "cwd": cwd,
+            "mcpServers": self.mcp_servers(&cwd),
+        });
         let resumed = if loaded || !connection.supports_load() {
             if !connection.supports_session("resume") {
                 return Err(CoreError::Unsupported("resuming sessions"));
@@ -7286,6 +7440,97 @@ impl Inner {
         crashes.push(now);
         crashes.len() <= CRASH_LIMIT
     }
+    /// The MCP servers an Agent session in `worktree` is given: the Reminders' (none without a
+    /// reminders file, a server to run, or an open Workspace).
+    fn mcp_servers(&self, worktree: &Path) -> Value {
+        let (Some(file), Some(server)) =
+            (&self.config.reminders_path, &self.config.reminders_server)
+        else {
+            return json!([]);
+        };
+        let Some(workspace) = self.state.lock().expect("state lock").workspace.clone() else {
+            return json!([]);
+        };
+        let mut args = server.args.clone();
+        args.extend(reminders::mcp_args(file, &workspace.root, worktree));
+        let env: Vec<Value> = server
+            .env
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect();
+        json!([{
+            "name": reminders::MCP_SERVER_NAME,
+            "command": server.program,
+            "args": args,
+            "env": env,
+        }])
+    }
+
+    fn reminders_store(&self) -> Option<reminders::Store> {
+        self.config
+            .reminders_path
+            .clone()
+            .map(reminders::Store::new)
+    }
+
+    /// Re-reads the open Workspace's Reminders, announcing them if they changed.
+    fn reload_reminders(&self) {
+        let Some(store) = self.reminders_store() else {
+            return;
+        };
+        let Some(workspace) = self.state.lock().expect("state lock").workspace.clone() else {
+            return;
+        };
+        // Read under the lock, so an older read can't be announced over a newer one.
+        let mut shown = self.shown_reminders.lock().expect("shown reminders lock");
+        let reminders = match store.list(&workspace.root) {
+            Ok(reminders) => reminders,
+            Err(err) => {
+                eprintln!("{err}");
+                return;
+            }
+        };
+        // The ones an Agent added since (to the same Workspace's list) are news.
+        let added: Vec<Reminder> = match &*shown {
+            Some((root, before)) if *root == workspace.root => reminders
+                .iter()
+                .filter(|r| r.worktree.is_some() && before.iter().all(|b| b.id != r.id))
+                .cloned()
+                .collect(),
+            _ => vec![],
+        };
+        let next = Some((workspace.root, reminders.clone()));
+        if *shown != next {
+            *shown = next;
+            let _ = self.events.send(CoreEvent::RemindersChanged { reminders });
+            for reminder in added {
+                let _ = self.events.send(CoreEvent::ReminderAdded { reminder });
+            }
+            self.reminders_changed.notify_one();
+        }
+    }
+
+    /// Notifies of the open Workspace's reminders that are due (each once); the time the next one
+    /// is.
+    fn notify_due_reminders(&self) -> Option<u64> {
+        let store = self.reminders_store()?;
+        let workspace = self.state.lock().expect("state lock").workspace.clone()?;
+        let now = unix_millis();
+        let listed = store.list(&workspace.root).ok()?;
+        if reminders::any_due(&listed, now) {
+            match store.take_due(&workspace.root, now) {
+                Ok(due) => {
+                    for reminder in due {
+                        let _ = self.events.send(CoreEvent::ReminderDue { reminder });
+                    }
+                }
+                Err(err) => eprintln!("{err}"),
+            }
+            self.reload_reminders();
+        }
+        reminders::next_due(&store.list(&workspace.root).ok()?)
+    }
+
     /// Re-reads the settings file, publishing the result if it changed anything.
     fn reload_settings(&self) {
         let Some(path) = &self.config.settings_path else {

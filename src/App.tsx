@@ -50,8 +50,8 @@ import { Dashboard, type PrStart } from "./Dashboard";
 import { StatisticsPage } from "./Statistics";
 import { Transcript } from "./Transcript";
 import { ContextStrip, removedWorktree, ReviewBadge, worktreeColour, worktreeLabel, type WorktreeTab } from "./Worktrees";
-import { notify, onNotificationClicked } from "./notify";
-import { clear as clearNotification, eventOf, raise, sessionKey, setupKey, type Notification, type NotificationEvent } from "./notificationData";
+import { notify, notifyReminder, onNotificationClicked, onReminderNotificationClicked } from "./notify";
+import { clear as clearNotification, eventOf, raise, reminderKey, sessionKey, setupKey, type Notification, type NotificationEvent } from "./notificationData";
 import { Notifications } from "./Notifications";
 import { keepOutput, Setup, type SetupView } from "./Setup";
 import { StateBadge } from "./StateDot";
@@ -897,8 +897,13 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
   /** Whether a Worktree's setup screen (or its column) is on screen. */
   const setupOnScreen = (path: string) =>
     !boardOpen() && !dashboardOpen() && (mainView() === "columns" ? pinned().includes(path) : activeWorktree() === path && activeId() === null);
+  // A due reminder stays until it's closed, clicked or ticked off (the Dashboard showing it isn't
+  // enough: it's about the time, not the list); one an Agent added is seen on the Dashboard.
   const notifiedOnScreen = (n: Notification) =>
-    n.session === null ? setupOnScreen(n.worktree) : !boardOpen() && !dashboardOpen() && onScreen(n.session);
+    n.event === "reminderDue" ? false
+    : n.event === "reminderAdded" ? dashboardOpen()
+    : n.session === null ? setupOnScreen(n.worktree)
+    : !boardOpen() && !dashboardOpen() && onScreen(n.session);
   const raiseNotification = (n: Omit<Notification, "at">) => {
     if (!notifiedOnScreen({ ...n, at: 0 })) setNotifications((list) => raise(list, { ...n, at: Date.now() }));
   };
@@ -911,6 +916,10 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
   /** Clicking a Notification: on to its session (or, for a failed setup, its Worktree). */
   const openNotification = (n: Notification) => {
     dismiss(n.key);
+    if (n.reminder !== undefined) {
+      setBoardOpen(false);
+      return void setDashboardOpen(true);
+    }
     if (n.session !== null) return void (sessions[n.session] && show(n.session));
     toMainView();
     goToWorktree(n.worktree);
@@ -1013,6 +1022,17 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
         event.kind === "claudeLogin"
       ) {
         return; // (the Manual editors', permission cards', Edit note chips', Git drawer's, composer's, Code review's and settings page's business)
+      } else if (event.kind === "remindersChanged") {
+        // (The list is the Dashboard's business.) A reminder ticked off or removed has nothing left to say.
+        const open = new Set(event.reminders.filter((r) => !r.done).map((r) => r.id));
+        const left = notifications().filter((n) => n.reminder === undefined || open.has(n.reminder));
+        if (left.length !== notifications().length) setNotifications(left);
+        return;
+      } else if (event.kind === "reminderDue" || event.kind === "reminderAdded") {
+        const r = event.reminder;
+        raiseNotification({ key: reminderKey(r.id), worktree: r.worktree ?? props.workspace.root, session: null, reminder: r.id, name: r.text, event: event.kind });
+        if (event.kind === "reminderDue" && !document.hasFocus()) void notifyReminder("Reminder", r.text);
+        return;
       } else if (!sessions[event.sessionId]) return;
       else if (event.kind === "sessionStateChanged") onStateChanged(event.sessionId, event.state);
       else if (event.kind === "permissionModeChanged") setSessions(event.sessionId, "permissionMode", event.mode);
@@ -1022,6 +1042,11 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
     });
     untilGone(unlisten);
     // Clicking a notification opens the session it was about.
+    const unlistenReminderClicks = await onReminderNotificationClicked(() => {
+      setBoardOpen(false);
+      setDashboardOpen(true);
+    });
+    untilGone(unlistenReminderClicks);
     const unlistenClicks = await onNotificationClicked((id) => sessions[id] && (boardOpen() || dashboardOpen() || !onScreen(id)) && void show(id));
     untilGone(unlistenClicks);
     // Y/N answer the oldest open permission card anywhere in the Tab (outside text fields).

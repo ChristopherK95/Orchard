@@ -1,5 +1,6 @@
-//! OS notifications for Tabs you're not looking at. Clicking one brings the window forward and
-//! opens that session's Tab (the frontend listens for `show-session`).
+//! OS notifications for Tabs you're not looking at, and for Reminders as they come due. Clicking one
+//! brings the window forward and opens that session's Tab (the frontend listens for
+//! `show-session`), or the Dashboard for a reminder (`show-dashboard`).
 //!
 //! This uses `notify-rust` directly because `tauri-plugin-notification` can't report clicks on
 //! desktop. On Windows a body click arrives as `Default`; on Linux the notification server reports
@@ -13,7 +14,14 @@ use editor_core::SessionId;
 use notify_rust::{Notification, NotificationResponse};
 use tauri::{AppHandle, Emitter, Manager};
 
-pub fn notify(app: AppHandle, session_id: SessionId, title: String, body: String) {
+/// Where clicking a notification goes.
+#[derive(Clone, Copy)]
+pub enum Opens {
+    Session(SessionId),
+    Dashboard,
+}
+
+pub fn notify(app: AppHandle, opens: Opens, title: String, body: String) {
     #[cfg(target_os = "windows")]
     let app_id = installed().then(|| app.config().identifier.clone());
     // Waiting for the click blocks until the notification is clicked or goes away.
@@ -36,7 +44,7 @@ pub fn notify(app: AppHandle, session_id: SessionId, title: String, body: String
                 _ => false,
             };
             if clicked {
-                bring_forward(&app, session_id);
+                bring_forward(&app, opens);
             }
         });
     });
@@ -56,11 +64,14 @@ fn installed() -> bool {
     !(dir.ends_with("target/debug") || dir.ends_with("target/release"))
 }
 
-fn bring_forward(app: &AppHandle, session_id: SessionId) {
+fn bring_forward(app: &AppHandle, opens: Opens) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
-    let _ = app.emit("show-session", session_id);
+    let _ = match opens {
+        Opens::Session(session_id) => app.emit("show-session", session_id),
+        Opens::Dashboard => app.emit("show-dashboard", ()),
+    };
 }

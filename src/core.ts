@@ -1070,7 +1070,28 @@ export interface SessionUsage {
   costUsd: number | null;
 }
 
+/** One of the Workspace's Reminders. */
+export interface Reminder {
+  id: number;
+  text: string;
+  done: boolean;
+  /** When it was added, in ms since the Unix epoch. */
+  created: number;
+  /** The Worktree of the Agent session that added it; absent when the user did. */
+  worktree?: string;
+  /** When the user is notified, in ms since the Unix epoch; absent: never. */
+  due?: number;
+  /** The user has been notified it's due. */
+  notified?: boolean;
+}
+
 export type CoreEvent =
+  /** The open Workspace's Reminders changed (by the user or an Agent): all of them, oldest first. */
+  | { kind: "remindersChanged"; reminders: Reminder[] }
+  /** A reminder's time has come (or came while the editor was closed): notify, once. */
+  | { kind: "reminderDue"; reminder: Reminder }
+  /** An Agent session added a reminder. */
+  | { kind: "reminderAdded"; reminder: Reminder }
   | { kind: "sessionCreated"; session: SessionInfo }
   | { kind: "sessionStateChanged"; sessionId: SessionId; state: SessionState }
   | { kind: "permissionModeChanged"; sessionId: SessionId; mode: PermissionMode }
@@ -1450,6 +1471,17 @@ export const core = {
   hideTerminal: (slot: string) => invoke<void>("hide_terminal", { slot }),
   /** Stops a shell and everything it started. */
   closeTerminal: (id: number) => invoke<void>("close_terminal", { id }),
+  /** The open Workspace's Reminders, oldest first. */
+  reminders: () => invoke<Reminder[]>("reminders"),
+  /** `due`: when to notify, in ms since the Unix epoch. */
+  addReminder: (text: string, due: number | null) => invoke<Reminder>("add_reminder", { text, due }),
+  /** Sets the time a reminder is due, to notify afresh (null takes it away). */
+  setReminderDue: (id: number, due: number | null) => invoke<void>("set_reminder_due", { id, due }),
+  /** Ticks a reminder off, or back on. */
+  setReminderDone: (id: number, done: boolean) => invoke<void>("set_reminder_done", { id, done }),
+  removeReminder: (id: number) => invoke<void>("remove_reminder", { id }),
+  /** Removes the reminders ticked off. */
+  clearDoneReminders: () => invoke<void>("clear_done_reminders"),
   /** True when launched by the memory benchmark (ticket 05). */
   benchMode: () => invoke<boolean>("bench_mode"),
   /** Records that the benchmark scenario reached `phase`. */
