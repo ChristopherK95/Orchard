@@ -381,15 +381,23 @@ kbd { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; f
 .menu-item:hover:not(:disabled) { background: var(--bg-3); }
 .menu-item .lucide { color: var(--fg-2); }
 
-/* Context strip · 32 px: the Worktree the next prompt goes to, under the header. */
-.context-strip { flex: none; height: 33px; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--fg-2); white-space: nowrap; overflow: hidden; }
-.context-strip .meta { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.context-strip .meta > .lucide { width: 13px; height: 13px; color: var(--fg-3); }
-.context-strip .path-meta { flex-shrink: 1; }
-.context-strip .gone { color: var(--danger); }
-.context-strip button { min-height: 24px; padding: 0 8px; gap: 5px; font-size: 12px; color: var(--fg-2); }
-.context-strip button .lucide { width: 13px; height: 13px; }
-.context-strip button:hover:not(:disabled) { color: var(--fg-1); }
+/* Context strip: the Worktree the next prompt goes to, as floating pills under the header. */
+.context-strip { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 12px 0 24px; font-size: 12px; color: var(--fg-2); white-space: nowrap; overflow: hidden; }
+.context-strip .pill { flex: none; display: inline-flex; align-items: center; gap: 12px; height: 24px; min-width: 0; padding: 0 10px; border: 0; border-radius: 999px; background: var(--bg-3); color: var(--fg-2); font-size: 12px; font-weight: 400; }
+.context-strip .pill .lucide { width: 13px; height: 13px; color: var(--fg-3); }
+/* Each pill is tinted by what it says: the Worktree's own colour, then the git state. */
+.context-strip .path-pill { flex-shrink: 1; gap: 6px; background: color-mix(in srgb, var(--c) 16%, var(--bg-2)); color: color-mix(in srgb, var(--c) 45%, var(--fg-1)); }
+.context-strip .path-pill .lucide { color: var(--c); }
+.context-strip .sync-pill { gap: 6px; }
+.context-strip .sync-pill .ahead { color: var(--ok); }
+.context-strip .sync-pill .behind { color: var(--warn); }
+.context-strip .changes-pill { gap: 6px; background: color-mix(in srgb, var(--idle) 12%, transparent); color: var(--idle-text); }
+.context-strip .changes-pill .lucide { color: var(--ok); }
+.context-strip .changes-pill.dirty { background: color-mix(in srgb, var(--needs-you) 14%, transparent); color: var(--needs-text); }
+.context-strip .changes-pill.dirty .lucide { color: var(--needs-you); }
+.context-strip .pill.gone { background: var(--danger-tint); color: var(--danger); }
+.context-strip button.pill:hover:not(:disabled) { background: var(--bg-4); color: var(--fg-1); }
+.context-strip button.pill:hover:not(:disabled) .lucide { color: var(--danger); }
 
 /* Banners: under the context strip, one line each. */
 .banner { flex: none; display: flex; align-items: center; gap: 10px; min-height: 34px; margin: 0; padding: 6px 12px 6px 24px; font-size: 12.5px; border-bottom: 1px solid var(--line); background: var(--bg-1); color: var(--fg-1); white-space: normal; }
@@ -1159,6 +1167,8 @@ body.resizing-rows { user-select: none; -webkit-user-select: none; cursor: row-r
 .dashboard-section-head { display: flex; align-items: center; gap: 8px; height: 26px; font-size: 13px; font-weight: 600; color: var(--fg-1); }
 .dashboard-section-head > .lucide { width: 14px; height: 14px; color: var(--fg-3); }
 .dashboard-section-head button.icon { min-height: 24px; width: 24px; padding: 0; }
+.dashboard-section-head button.link { display: inline-flex; align-items: center; gap: 4px; }
+.dashboard-section-head button.link .lucide { width: 13px; height: 13px; }
 .dashboard-head-link { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; text-decoration: none; }
 .dashboard-head-link .lucide { width: 12px; height: 12px; color: var(--fg-3); }
 .dashboard-refreshed { font-size: 11.5px; font-weight: 400; color: var(--fg-3); white-space: nowrap; }
@@ -1176,7 +1186,8 @@ body.resizing-rows { user-select: none; -webkit-user-select: none; cursor: row-r
 .dashboard-row::before { content: ""; position: absolute; left: 11px; top: 9px; bottom: 9px; width: 3px; border-radius: 999px; background: var(--c); }
 .dashboard-row:hover { background: var(--card-focus); border-color: var(--card-focus); }
 .dashboard-row:focus-within { background: var(--bg-3); border-color: var(--bg-3); }
-.dashboard-row-open { width: 100%; min-height: 36px; padding: 0; gap: 8px; justify-content: flex-start; background: none; border: 0; color: var(--fg-2); font-size: 12.5px; font-weight: 400; text-align: left; min-width: 0; }
+.dashboard-row-line { display: flex; align-items: center; gap: 8px; }
+.dashboard-row-open { flex: 1; width: 100%; min-height: 36px; padding: 0; gap: 8px; justify-content: flex-start; background: none; border: 0; color: var(--fg-2); font-size: 12.5px; font-weight: 400; text-align: left; min-width: 0; }
 .dashboard-row-open:hover:not(:disabled) { background: none; }
 .dashboard-row-open > .lucide { width: 13px; height: 13px; color: var(--fg-3); }
 .dashboard-row-title { color: var(--fg-1); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -1194,6 +1205,8 @@ button.review-badge:hover:not(:disabled) { background: color-mix(in srgb, var(--
 .dashboard-row-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 0 0 8px; cursor: default; }
 .dashboard-row-actions button { min-height: 26px; padding: 0 10px; gap: 6px; font-size: 12.5px; font-weight: 400; }
 .dashboard-row-actions p { margin: 0; }
+.dashboard-row-end { display: flex; flex: none; }
+.dashboard-row-end button { min-height: 26px; padding: 0 10px; gap: 6px; font-size: 12.5px; font-weight: 400; }
 /* The Reminders: a row each, ticked off in place; the remove button shows on hover. */
 .reminder-add { display: flex; gap: 8px; }
 .reminder-add input { flex: 1; min-width: 0; }

@@ -1,15 +1,16 @@
 // The Dashboard (ticket 43): the live status wall of the user's own work in the Workspace, and the
 // view a Workspace opens on. Fixed sections in this order: the Agent sessions that need the user,
 // reviews requested from them, their open PRs by stage, their Reminders (added here or by an Agent
-// session; one with a time notifies them then), Worktrees that need attention, Worktrees ready to clean up, how many sessions are
-// Working and Idle. The layout follows the window's width:
-// one column when narrow, and on a wide one the sessions, reviews and PRs beside the Worktrees. (The
+// session; one with a time notifies them then), Worktrees that need attention, Worktrees ready to
+// clean up, how many sessions are Working and Idle. The layout follows the window's width: one
+// column when narrow, and on a wide one the sessions, reviews and PRs beside the Worktrees. (The
 // statistics of the user's work are a page of their own, Statistics.tsx, so opening the Dashboard
 // doesn't ask GitHub for them.) Each item leads to where it lives (the Workspace view
 // decides how); a PR with failing checks or review feedback can start an Agent session on it, and
 // one CodeRabbit still asks changes of shows how many, and opens them to start one on; one that
 // conflicts with the branch it goes into opens where, to start one resolving it; one with a Worktree
-// can merge its base branch in from origin and push ("Rebase"). The
+// can merge its base branch in from origin and push ("Rebase"). A Worktree that needs attention
+// can be pulled (fetched and fast-forwarded), one at a time or all at once. The
 // GitHub sections say when they were last read, and say so inline when `gh` can't be used, while
 // the local ones work as ever.
 import { createSignal, For, type JSX, onCleanup, onMount, Show } from "solid-js";
@@ -19,6 +20,7 @@ import { MergeConflicts as MergeConflictsDialog } from "./MergeConflicts";
 import { core, type AttentionReason, type Check, type Reminder, type CodeRabbitFeedback, type MergeConflicts, type MergeState, type MyPullRequest, type PullRequestStage, type ReviewRequest, type SessionInfo, type WorktreeAttention, type WorktreeMerge } from "./core";
 import { attention, cleanUp, reviewRequests } from "./dashboardData";
 import {
+  ArrowDown,
   Bell,
   Bot,
   ChevronRight,
@@ -91,6 +93,13 @@ export type PrStart = { starting: boolean; error: string };
 /** Where a PR row's "Rebase" (a merge of its base from origin into its Worktree) stands, and what it
  *  last said; `working` holds the sessions mid-turn there, while it asks first. */
 export type PrRebase = { busy: boolean; text: string; tone: "ok" | "warn" | "error"; working?: string[] };
+
+/** Where a Worktree row's "Pull" stands, and what it last said; `working` holds the sessions
+ *  mid-turn there, while it asks first. */
+type WorktreePull = { busy: boolean; text: string; tone: "ok" | "warn" | "error"; working?: string[] };
+
+/** A Worktree with a branch that tracks a remote one: there's something to pull from. */
+const pullable = (w: WorktreeAttention) => w.branch !== null && !w.reasons.some((r) => r.kind === "noUpstream");
 
 /** Why a Worktree can go, as its clean-up row says it. */
 function mergeText(m: MergeState | null): string {
@@ -184,6 +193,36 @@ export function Dashboard(props: {
     }
   };
 
+  /** Each Worktree row's "Pull", by path (kept here, as a change in the list makes its rows anew). */
+  const [pulls, setPulls] = createSignal<Record<string, WorktreePull | undefined>>({});
+  const setPull = (path: string, p: WorktreePull) => setPulls((all) => ({ ...all, [path]: p }));
+  const [pullingAll, setPullingAll] = createSignal(false);
+  const pull = async (w: WorktreeAttention, evenIfWorking = false) => {
+    if (pulls()[w.path]?.busy) return;
+    setPull(w.path, { busy: true, text: "", tone: "ok" });
+    try {
+      const outcome = await core.gitPull(w.path, evenIfWorking);
+      if (outcome.kind === "sessionsWorking")
+        setPull(w.path, { busy: false, text: `${outcome.sessions.join(", ")} ${outcome.sessions.length === 1 ? "is" : "are"} working there: the pull would change files under ${outcome.sessions.length === 1 ? "it" : "them"}.`, tone: "warn", working: outcome.sessions });
+      else if (outcome.kind === "upToDate") setPull(w.path, { busy: false, text: "Already up to date.", tone: "ok" });
+      else if (outcome.kind === "fastForwarded") setPull(w.path, { busy: false, text: `Pulled ${commits(outcome.commits)}.`, tone: "ok" });
+      else
+        setPull(w.path, {
+          busy: false,
+          text: `${w.branch} and its upstream have diverged (${commits(outcome.ahead)} here, ${commits(outcome.behind)} there), so nothing was pulled: ask an Agent to merge or rebase, or do it in a terminal.`,
+          tone: "warn",
+        });
+    } catch (e) {
+      setPull(w.path, { busy: false, text: String(e), tone: "error" });
+    }
+  };
+  // (The core pulls one Worktree at a time; a session mid-turn is never pulled under here, only asked about on its row.)
+  const pullAll = async () => {
+    setPullingAll(true);
+    await Promise.all(attention.list().filter(pullable).map((w) => pull(w)));
+    setPullingAll(false);
+  };
+
   // Typing goes here once it's shown, not to the composer hidden under it.
   let root!: HTMLElement;
   onMount(() => root.focus());
@@ -275,10 +314,53 @@ export function Dashboard(props: {
         <div class="dashboard-column dashboard-local-column">
           <Reminders label={(path) => label(path, null)} since={(at) => since(at)} now={now} onWorktree={props.onWorktree} />
 
-          <Section icon={<GitBranch />} title="Worktrees that need attention" count={attention.list().length} empty="No Worktrees need attention" error={attention.error()}>
+          <Section
+            icon={<GitBranch />}
+            title="Worktrees that need attention"
+            count={attention.list().length}
+            empty="No Worktrees need attention"
+            error={attention.error()}
+            action={
+              <Show when={attention.list().some(pullable)}>
+                <button class="link" onClick={() => void pullAll()} disabled={pullingAll()} title="Fetches each Worktree below and fast-forwards its branch to its upstream (never merges or rebases)">
+                  <Show when={pullingAll()} fallback={<ArrowDown />}>
+                    <Loader class="spin" />
+                  </Show>
+                  Pull all
+                </button>
+              </Show>
+            }
+          >
             <For each={attention.list()}>
               {(w: WorktreeAttention) => (
-                <Row colour={worktreeColour(w.path)} onOpen={() => props.onWorktree(w.path)} title={`${w.path}: switch to it, with its changes`}>
+                <Row
+                  colour={worktreeColour(w.path)}
+                  onOpen={() => props.onWorktree(w.path)}
+                  title={`${w.path}: switch to it, with its changes`}
+                  end={
+                    <Show when={pullable(w)}>
+                      <button
+                        onClick={() => void pull(w, !!pulls()[w.path]?.working)}
+                        disabled={!!pulls()[w.path]?.busy}
+                        title={`Fetches and fast-forwards ${w.branch} to its upstream (never merges or rebases)`}
+                      >
+                        <Show when={pulls()[w.path]?.busy} fallback={<ArrowDown />}>
+                          <Loader class="spin" />
+                        </Show>
+                        {pulls()[w.path]?.working ? "Pull anyway" : "Pull"}
+                      </button>
+                    </Show>
+                  }
+                  below={
+                    <Show when={pullable(w) && pulls()[w.path]?.text}>
+                      <div class="dashboard-row-actions" onClick={(e) => e.stopPropagation()}>
+                        <p class="small" classList={{ error: pulls()[w.path]!.tone === "error", muted: pulls()[w.path]!.tone === "ok", warning: pulls()[w.path]!.tone === "warn" }}>
+                          {pulls()[w.path]!.text}
+                        </p>
+                      </div>
+                    </Show>
+                  }
+                >
                   <GitBranch />
                   <span class="dashboard-row-title mono">{label(w.path, w.branch)}</span>
                   <span class="dashboard-row-meta">{w.reasons.map(reasonText).join(" · ")}</span>
@@ -612,20 +694,28 @@ function Section(props: {
   );
 }
 
-/** One item: the whole row opens where it lives (its title is the button for the keyboard). */
-function Row(props: { colour?: string; title: string; onOpen: () => void; children: JSX.Element; below?: JSX.Element }) {
+/** One item: the whole row opens where it lives (its title is the button for the keyboard). `end`
+ *  sits at its right, beside that button rather than in it. */
+function Row(props: { colour?: string; title: string; onOpen: () => void; children: JSX.Element; end?: JSX.Element; below?: JSX.Element }) {
   return (
     <div class="dashboard-row" style={{ "--c": props.colour ?? "var(--line-strong)" }} onClick={() => props.onOpen()}>
-      <button
-        class="dashboard-row-open"
-        onClick={(e) => {
-          e.stopPropagation();
-          props.onOpen();
-        }}
-        title={props.title}
-      >
-        {props.children}
-      </button>
+      <div class="dashboard-row-line">
+        <button
+          class="dashboard-row-open"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onOpen();
+          }}
+          title={props.title}
+        >
+          {props.children}
+        </button>
+        <Show when={props.end}>
+          <div class="dashboard-row-end" onClick={(e) => e.stopPropagation()}>
+            {props.end}
+          </div>
+        </Show>
+      </div>
       {props.below}
     </div>
   );

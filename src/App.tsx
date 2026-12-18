@@ -1558,10 +1558,7 @@ function WorkspaceView(props: { workspace: WorkspaceInfo; onSwitched: (w: Worksp
         />
         <ContextStrip
           worktree={worktree()}
-          session={session()}
           onRemove={() => setRemoving(worktree() ?? null)}
-          onSuspend={(s) => core.suspendSession(s.id).catch((err) => setError(String(err)))}
-          onResume={(s) => core.resumeSession(s.id).catch((err) => setError(String(err)))}
         />
       </Show>
       <Show when={settingsAt()}>
