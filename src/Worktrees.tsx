@@ -1,10 +1,10 @@
 // What the Worktree switcher, the columns and the header share about Worktrees (their colours,
 // labels and badges), and the context strip saying exactly where your next prompt goes.
-import { Match, Show, Switch } from "solid-js";
-import type { SessionInfo, WorktreeInfo } from "./core";
+import { Show } from "solid-js";
+import type { WorktreeInfo } from "./core";
 import { newCommits } from "./reviewWatch";
 import { shellsIn } from "./shells";
-import { ArrowDownUp, CirclePause, CirclePlay, FileDiff, Folder, MessageSquareCode, SquareTerminal, Trash2 } from "./icons";
+import { ArrowDownUp, FileDiff, Folder, MessageSquareCode, SquareTerminal, Trash2 } from "./icons";
 
 /** The design's eight Worktree colours (wt-1 … wt-8): muted, so state colours stay louder. */
 const PALETTE = ["#6f87c4", "#a287c2", "#5d9cab", "#b89a66", "#6aa87a", "#c07d86", "#bd845c", "#848a96"];
@@ -82,58 +82,34 @@ export function ReviewBadge(props: { number: number; onOpen?: (number: number) =
   );
 }
 
-/** Under the header in the Tabs view: the Worktree's folder, how far it is from its upstream and
- *  its uncommitted changes; and what can be done to the session and the Worktree. */
-export function ContextStrip(props: {
-  worktree: WorktreeTab | undefined;
-  session: SessionInfo | undefined;
-  onRemove: (path: string) => void;
-  onSuspend: (session: SessionInfo) => void;
-  onResume: (session: SessionInfo) => void;
-}) {
+/** Under the header in the Tabs view: pills with the Worktree's folder, how far it is from its
+ *  upstream and its uncommitted changes, and one to remove it. (A Suspended or exited session is
+ *  resumed from its Chat, so there's no session action here.) */
+export function ContextStrip(props: { worktree: WorktreeTab | undefined; onRemove: (path: string) => void }) {
   return (
     <Show when={props.worktree}>
       {(w) => (
         <div class="context-strip">
-          <span class="meta path-meta" title={w().path}>
+          <span class="pill path-pill" style={{ "--c": worktreeColour(w().path) }} title={w().path}>
             <Folder />
             <span class="mono ellipsis">{w().path}</span>
           </span>
-          <Show when={!w().removed} fallback={<span class="meta gone">folder removed — sessions still run</span>}>
+          <Show when={!w().removed} fallback={<span class="pill gone">folder removed — sessions still run</span>}>
             <Show when={w().ahead !== null}>
-              <span class="meta" title="Commits ahead of / behind its upstream">
+              <span class="pill sync-pill" title="Commits ahead of / behind its upstream">
                 <ArrowDownUp />
-                <span class="mono">
-                  ↑{w().ahead} ↓{w().behind}
-                </span>
+                <span class="mono" classList={{ ahead: (w().ahead ?? 0) > 0 }}>↑{w().ahead}</span>
+                <span class="mono" classList={{ behind: (w().behind ?? 0) > 0 }}>↓{w().behind}</span>
               </span>
             </Show>
-            <span class="meta">
+            <span class="pill changes-pill" classList={{ dirty: w().changed > 0 }}>
               <FileDiff />
               {w().changed === 0 ? "no changes" : `${w().changed} changed`}
             </span>
           </Show>
           <span class="grow" />
-          <Show when={props.session}>
-            {(s) => (
-              <Switch>
-                <Match when={s().state === "idle"}>
-                  <button class="ghost small" onClick={() => props.onSuspend(s())} title="Stop this session's Agent to free memory; sending a message resumes it">
-                    <CirclePause />
-                    Suspend
-                  </button>
-                </Match>
-                <Match when={s().state === "exited"}>
-                  <button class="ghost small" onClick={() => props.onResume(s())} title="Bring the Agent back with this conversation">
-                    <CirclePlay />
-                    Resume
-                  </button>
-                </Match>
-              </Switch>
-            )}
-          </Show>
           <Show when={!w().isMain && !w().removed}>
-            <button class="ghost small" onClick={() => props.onRemove(w().path)} title="Remove this Worktree (asks first)">
+            <button class="pill" onClick={() => props.onRemove(w().path)} title="Remove this Worktree (asks first)">
               <Trash2 />
               Remove Worktree…
             </button>
